@@ -5,6 +5,7 @@ import billingConfig, { type BillingConfig } from './billing.config';
 import databaseConfig, { type DatabaseConfig } from './database.config';
 import emailAlertsConfig, { type EmailAlertsConfig } from './email-alerts.config';
 import feConfig, { type FeConfig } from './fe.config';
+import integrationsConfig, { type IntegrationsConfig } from './integrations.config';
 import mailConfig, { type MailConfig } from './mail.config';
 import productImagesConfig, { type ProductImagesConfig } from './product-images.config';
 import pushConfig, { type PushConfig } from './push.config';
@@ -28,6 +29,7 @@ export const configurationLoaders = [
   salesBotConfig,
   whatsappConfig,
   pushConfig,
+  integrationsConfig,
 ];
 
 export type AppConfiguration = {
@@ -43,6 +45,7 @@ export type AppConfiguration = {
   salesBot: SalesBotConfig;
   whatsapp: WhatsappConfig;
   push: PushConfig;
+  integrations: IntegrationsConfig;
 };
 
 export {
@@ -58,6 +61,7 @@ export {
   salesBotConfig,
   whatsappConfig,
   pushConfig,
+  integrationsConfig,
 };
 export type {
   AppConfig,
@@ -72,4 +76,5 @@ export type {
   SalesBotConfig,
   WhatsappConfig,
   PushConfig,
+  IntegrationsConfig,
 };

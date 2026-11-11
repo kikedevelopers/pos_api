@@ -1,4 +1,9 @@
 import {
+  ApiKeyActivityEmail,
+  apiKeyActivitySubject,
+  type ApiKeyActivityEmailProps,
+} from '../emails/api-key-activity';
+import {
   AccountActivatedEmail,
   type AccountActivatedEmailProps,
 } from '../emails/account-activated';
@@ -18,7 +23,8 @@ export type EmailTemplateId =
   | 'welcome'
   | 'account-activated'
   | 'password-reset'
-  | 'password-changed';
+  | 'password-changed'
+  | 'api-key-activity';
 
 export interface EmailTemplateInfo {
   id: EmailTemplateId;
@@ -62,6 +68,12 @@ export const EMAIL_TEMPLATES: readonly EmailTemplateInfo[] = [
     description: 'Avisa del cambio. Es la alarma de quien NO lo hizo, no una felicitación.',
     trigger: 'Justo después de cambiar la contraseña con el enlace.',
   },
+  {
+    id: 'api-key-activity',
+    name: 'Actividad de API key',
+    description: 'Avisa al dueño que se creó, rotó, revocó o cambió las IPs de una API key.',
+    trigger: 'Al gestionar las API keys en Configuraciones → Integraciones.',
+  },
 ] as const;
 
 /** Datos de muestra de cada plantilla, para las pruebas del panel. */
@@ -70,6 +82,7 @@ const SAMPLE_DATA: {
   'account-activated': AccountActivatedEmailProps;
   'password-reset': PasswordResetEmailProps;
   'password-changed': PasswordChangedEmailProps;
+  'api-key-activity': ApiKeyActivityEmailProps;
 } = {
   welcome: {
     customer_name: 'Enrique',
@@ -89,6 +102,13 @@ const SAMPLE_DATA: {
   },
   'password-changed': {
     changed_at_label: '12/08/2026 a las 03:41 PM',
+  },
+  'api-key-activity': {
+    kind: 'created',
+    company_name: 'Esencia & Grano',
+    key_name: 'Tienda en línea',
+    masked_key: 'ppk_live_8fQ2kLmN0pR4sT6v_••••a1B2',
+    occurred_at_label: '11/11/2026 a las 03:41 PM',
   },
 };
 
@@ -128,6 +148,9 @@ export const renderSampleEmail = async (
     case 'password-changed': {
       return renderPasswordChangedEmail(SAMPLE_DATA['password-changed']);
     }
+    case 'api-key-activity': {
+      return renderApiKeyActivityEmail(SAMPLE_DATA['api-key-activity']);
+    }
     default: {
       // Exhaustividad en compilación: añadir un id sin su rama rompe el build.
       const exhaustive: never = id;
@@ -155,3 +178,9 @@ export const renderPasswordChangedEmail = (
   props: PasswordChangedEmailProps,
 ): Promise<RenderedEmail> =>
   renderEmail('Tu contraseña de PlacePOS se actualizó', PasswordChangedEmail(props));
+
+/** Renderiza el aviso de actividad de una API key de integración. */
+export const renderApiKeyActivityEmail = (
+  props: ApiKeyActivityEmailProps,
+): Promise<RenderedEmail> =>
+  renderEmail(apiKeyActivitySubject(props.kind, props.company_name), ApiKeyActivityEmail(props));

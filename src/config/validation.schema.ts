@@ -161,6 +161,14 @@ export const validationSchema = Joi.object({
   VAPID_PRIVATE_KEY: Joi.string().allow('').default(''),
   VAPID_SUBJECT: Joi.string().allow('').default('mailto:soporte@kikedevs.com'),
 
+  // API de integraciones para terceros. Sin pepper la API queda apagada (503).
+  // Si se define, mínimo 32 caracteres: `openssl rand -base64 48`.
+  INTEGRATIONS_API_KEY_PEPPER: Joi.string().allow('').min(32).default(''),
+  INTEGRATIONS_RATE_LIMIT_PER_MINUTE: Joi.number().integer().min(1).max(10000).default(60),
+  INTEGRATIONS_MAX_FAILED_AUTH_PER_IP: Joi.number().integer().min(1).max(1000).default(10),
+  INTEGRATIONS_FAILED_AUTH_WINDOW_MS: Joi.number().integer().min(1000).max(86400000).default(900000),
+  INTEGRATIONS_USAGE_RETENTION_DAYS: Joi.number().integer().min(1).max(3650).default(90),
+
   // ---------------------------------------------------------------------------
   // Correo saliente (módulo `mail`)
   // ---------------------------------------------------------------------------
