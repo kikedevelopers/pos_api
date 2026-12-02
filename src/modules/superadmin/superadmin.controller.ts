@@ -15,6 +15,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
 import { Public } from '@/common/decorators/public.decorator';
@@ -66,6 +67,7 @@ import { UpdateElectronicBillingDto } from './dto/update-electronic-billing.dto'
 import { UpdateAiAccessDto } from './dto/update-ai-access.dto';
 import { UpdatePosModeDto } from './dto/update-pos-mode.dto';
 import { SuperadminCreateTenantResponseDto } from './dto/superadmin-create-tenant-response.dto';
+import { DeleteTenantDto } from './dto/delete-tenant.dto';
 import { SuperadminDeleteTenantResponseDto } from './dto/superadmin-delete-tenant-response.dto';
 import {
   SuperadminTenantCompanyDto,
@@ -656,13 +658,23 @@ export class SuperadminController {
   // --------------------------------------------------------------------------
 
   @Delete('tenants/:companyId')
+  @HttpCode(HttpStatus.OK)
+  // Operación excepcional: un tope bajo frena cualquier uso automatizado aunque
+  // alguien llegara a tener una firma válida.
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
   @ApiOperation({
-    summary: 'Borrar un tenant COMPLETO (irreversible: cascada total en DB).',
+    summary: 'Borrar un tenant COMPLETO (irreversible: purga total de la BD).',
+    description:
+      'Purga TODAS las filas del tenant (y de sus sucursales si es el principal) en todas las ' +
+      'tablas, en una sola transacción, y verifica que no quede nada. Exige en el body firmado ' +
+      'el nombre exacto del negocio (`confirmation_name`).',
   })
   @ApiResponse({ status: HttpStatus.OK, type: SuperadminDeleteTenantResponseDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: 'La confirmación no coincide' })
   @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'La company no existe' })
   async deleteTenant(
     @Param('companyId', ParseIntPipe) companyId: number,
+    @Body() dto: DeleteTenantDto,
     @Req() req: Request,
   ): Promise<SuperadminDeleteTenantResponseDto> {
     const keyId = req.header('x-kdevs-key-id') ?? 'unknown';
@@ -670,10 +682,15 @@ export class SuperadminController {
       event: 'superadmin.tenant.delete',
       companyId,
       keyId,
-      message: 'Borrado irreversible de tenant (cascada total) solicitado.',
+      message: 'Borrado irreversible de tenant (purga total) solicitado.',
     });
 
-    await this.deleteTenantAction.execute(companyId);
-    return { success: true, deletedCompanyId: companyId };
+    const result = await this.deleteTenantAction.execute(companyId, dto.confirmation_name);
+    return {
+      success: true,
+      deletedCompanyId: companyId,
+      deleted_company_ids: result.deleted_company_ids,
+      deleted_rows: result.deleted_rows,
+    };
   }
 }

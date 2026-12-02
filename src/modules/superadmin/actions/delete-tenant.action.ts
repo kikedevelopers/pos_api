@@ -1,74 +1,117 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
 import { Company } from '@/modules/companies/entities/company.entity';
 import { ProductImagesService } from '@/modules/product-images/product-images.service';
+import { TelegramBotManager } from '@/modules/sales-agent/channels/telegram/telegram-bot.manager';
+
+import { TenantPurgeService } from '../tenant-purge/tenant-purge.service';
+
+export interface DeleteTenantResult {
+  deleted_company_ids: number[];
+  deleted_rows: number;
+}
 
 /**
- * Borra una company COMPLETA (y todo su tenant por cascada) desde el panel
- * superadmin. IRREVERSIBLE: la migración `EnableTenantCascadeDelete` hace que
- * `DELETE FROM companies WHERE id = ...` arrastre ventas, compras, usuarios,
- * suscripción, etc.
+ * Borra una company COMPLETA desde el panel superadmin, como si nunca hubiera
+ * existido. IRREVERSIBLE.
  *
- * Se ejecuta en transacción: verifica la existencia y borra atómicamente. Si la
- * company no existe, 404 (no se abre el camino destructivo).
+ * PURGA EXPLÍCITA. Ya no se confía en `ON DELETE CASCADE`: varias FKs a
+ * `companies` son RESTRICT (roles, anticipos, documentos electrónicos...) y
+ * hacían fallar el borrado entero. `TenantPurgeService` lee el catálogo y borra
+ * TODA tabla con FK a `companies` en orden de dependencias, y al final verifica
+ * que no quede ni una fila. Las tablas nuevas entran solas.
  *
- * SUCURSALES. Borrar el NEGOCIO PRINCIPAL arrastra también sus sucursales. La
- * cascada de la BD no basta: las sucursales son companies propias, y lo único
- * que las ata al principal es `company_members`, que cuelga del `user` (owner).
- * Al borrar el principal, el owner se va con él y las membresías caen por
- * cascada — pero las companies de las sucursales SOBREVIVIRÍAN, ya sin dueño ni
- * forma de alcanzarlas: basura invisible con todos los datos del cliente
- * dentro. Se resuelven ANTES de borrar y se eliminan en la MISMA transacción.
+ * CONFIRMACIÓN FIRMADA. El body (firmado Ed25519 por el panel) debe traer el
+ * nombre EXACTO de la company. Una firma capturada de otra operación no sirve
+ * (el path y el body van firmados) y un id equivocado no borra otro negocio.
  *
- * Borrar una sucursal, en cambio, no toca al principal: solo se va ella.
+ * ATÓMICO. Todo en una transacción con la(s) fila(s) de `companies`
+ * bloqueadas (`FOR UPDATE`): una venta concurrente del tenant espera y luego
+ * falla por FK, en vez de dejar una fila huérfana. Si algo falla, rollback total.
  *
- * IMÁGENES. La cascada de la BD no llega al bucket: las fotos del inventario
- * viven en Google Cloud Storage y su única referencia eran las filas que se
- * acaban de borrar. Se eliminan por carpeta DESPUÉS del commit (si la
- * transacción se revirtiera, los archivos ya no estarían) y sin bloquear el
- * resultado: el tenant ya se fue y un fallo del bucket no puede deshacerlo.
+ * SUCURSALES. Borrar el NEGOCIO PRINCIPAL arrastra sus sucursales (companies
+ * propias ligadas solo por `company_members` del owner): sin esto quedarían
+ * vivas, sin dueño ni forma de alcanzarlas. Borrar una sucursal no toca al
+ * principal.
+ *
+ * FUERA DE LA BD (después del commit, sin bloquear el resultado):
+ *  - Imágenes del inventario/portada en el bucket (carpeta por company).
+ *  - Bot de Telegram del negocio, que corre en memoria: se detiene.
  */
 @Injectable()
 export class DeleteTenantAction {
+  private readonly logger = new Logger(DeleteTenantAction.name);
+
   constructor(
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly productImages: ProductImagesService,
+    private readonly purger: TenantPurgeService,
+    private readonly telegramBots: TelegramBotManager,
   ) {}
 
-  async execute(companyId: number): Promise<void> {
-    const deletedCompanyIds = await this.dataSource.transaction<string[]>(async (manager) => {
-      const companyRepo = manager.getRepository(Company);
-      const company = await companyRepo.findOne({ where: { id: String(companyId) } });
+  async execute(companyId: number, confirmationName: string): Promise<DeleteTenantResult> {
+    const { ids, deleted_rows } = await this.dataSource.transaction(async (manager) => {
+      // Corta esperas eternas por locks de sesiones vivas del tenant.
+      await manager.query(`SET LOCAL lock_timeout = '15s'`);
+
+      const company = await manager
+        .getRepository(Company)
+        .createQueryBuilder('c')
+        .setLock('pessimistic_write')
+        .where('c.id = :id', { id: String(companyId) })
+        .getOne();
       if (!company) {
         throw new NotFoundException(`Company ${companyId} no existe.`);
       }
+      if (
+        typeof confirmationName !== 'string' ||
+        confirmationName.trim() !== company.name.trim()
+      ) {
+        throw new BadRequestException(
+          'La confirmación no coincide con el nombre del negocio. No se borró nada.',
+        );
+      }
 
       // Sucursales del owner de esta company (solo si es el negocio principal).
-      const ids = [String(companyId)];
+      const companyIds = [String(companyId)];
       if (!company.is_branch) {
         const rows = await manager.query<Array<{ id: string }>>(
           `SELECT c.id::text AS id
            FROM company_members cm
            JOIN companies c ON c.id = cm.company_id
            JOIN users u ON u.id = cm.user_id
-           WHERE u.company_id = $1 AND c.is_branch = true`,
+           WHERE u.company_id = $1 AND c.is_branch = true
+           ORDER BY c.id
+           FOR UPDATE OF c`,
           [companyId],
         );
-        ids.push(...rows.map((r) => r.id));
+        for (const r of rows) if (!companyIds.includes(r.id)) companyIds.push(r.id);
       }
 
-      // El DELETE de cada fila de companies dispara la cascada total en DB.
-      await companyRepo.delete(ids);
-      return ids;
+      const result = await this.purger.purge(manager, companyIds);
+      this.logger.warn({
+        event: 'superadmin.tenant.purged',
+        companyIds,
+        deletedRows: result.deleted_rows,
+        deletedByTable: result.deleted_by_table,
+      });
+      return { ids: companyIds, deleted_rows: result.deleted_rows };
     });
 
-    // Fuera de la transacción: las imágenes de cada company borrada (principal
-    // y sucursales) ya no tienen quien las referencie.
-    for (const id of deletedCompanyIds) {
+    // Fuera de la transacción: recursos externos que ya no tienen quien los
+    // referencie. Un fallo aquí no deshace el borrado (ya está confirmado).
+    for (const id of ids) {
       await this.productImages.removeAllForCompany(Number(id));
+      try {
+        await this.telegramBots.refresh(Number(id));
+      } catch (e) {
+        this.logger.warn(`No se pudo detener el bot de la company ${id}: ${(e as Error).message}`);
+      }
     }
+
+    return { deleted_company_ids: ids.map(Number), deleted_rows };
   }
 }
