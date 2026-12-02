@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 
 import { APP_TIMEZONE, dayjs } from '@/common/utils/dayjs';
+import { preciseNumber } from '@/common/utils/precision';
 
 import type { ListExpensesQueryDto } from '../dto/list-expenses-query.dto';
 import { Expense } from '../entities/expense.entity';
@@ -35,7 +36,8 @@ export interface ListExpensesResult {
 /**
  * Lista los gastos de una company aplicando filtros opcionales. Espejo de
  * `GET /expenses` de PlacePos (search, date_from, date_to) + filtros de cloud
- * (category, source_type, source_id) + paginación opt-in.
+ * (category, source_type, source_id) + paginación opt-in (sin `limit` no hay
+ * tope: se devuelve todo lo que cumple el filtro).
  *
  * **Multi-tenancy**: filtro `company_id` SIEMPRE aplicado. Si el caller
  * omite el filtro, la query falla — no leak cross-tenant.
@@ -53,8 +55,13 @@ export class FindAllExpensesAction {
   ) {}
 
   async execute(companyId: number, query: ListExpensesQueryDto): Promise<ListExpensesResult> {
-    const limit = query.limit ?? 50;
-    const offset = query.offset ?? 0;
+    // Paginación OPT-IN: sin `limit` se devuelven TODOS los gastos del filtro.
+    // Bug (dic-2026): había un `limit` por defecto de 50 y ningún front pagina
+    // (placepos y la PWA piden `/expenses` sin limit/offset), así que un rango
+    // con más de 50 gastos perdía en silencio los más antiguos — p.ej. 1 nov →
+    // 1 dic ocultaba los gastos del 1 al 10 de nov. El filtro manda.
+    const paginate = query.limit !== undefined;
+    const offset = paginate ? (query.offset ?? 0) : 0;
     const includeArchived = query.includeArchived === 'true';
 
     const where: FindOptionsWhere<Expense> = {
@@ -101,27 +108,29 @@ export class FindAllExpensesAction {
       where.source_id = String(query.source_id);
     }
 
-    const [rows, total] = await this.expensesRepo.findAndCount({
-      where,
-      order: { expense_date: 'DESC', id: 'DESC' },
-      take: limit,
-      skip: offset,
-    });
+    // Los totales (`totalAmount`, `activeCount`) son del FILTRO COMPLETO, no de
+    // la página: se agregan en la BD con el mismo `where` + solo no anulados.
+    // Antes se sumaban las filas de la página, y el resumen de "Total en
+    // gastos" quedaba corto en cuanto el rango pasaba de 50 gastos.
+    const activeWhere: FindOptionsWhere<Expense> = { ...where, is_archived: false };
 
-    // Totales agregados. Los calculamos en TS con Number ya que `amount` ya
-    // viene como number (transformer). Para conjuntos grandes habría que
-    // hacer un SUM en DB, pero el listado se limita a 200 rows max por
-    // paginación. Si en el futuro el dashboard pide totales del histórico
-    // completo, se hace un endpoint dedicado con SUM en DB.
-    const activeRows = rows.filter((r) => !r.is_archived);
-    const totalAmount = activeRows.reduce((acc, r) => acc + Number(r.amount), 0);
+    const [[rows, total], activeCount, activeSum] = await Promise.all([
+      this.expensesRepo.findAndCount({
+        where,
+        order: { expense_date: 'DESC', id: 'DESC' },
+        ...(paginate ? { take: query.limit, skip: offset } : {}),
+      }),
+      this.expensesRepo.count({ where: activeWhere }),
+      this.expensesRepo.sum('amount', activeWhere),
+    ]);
 
     return {
       expenses: rows,
       total,
-      totalAmount,
-      activeCount: activeRows.length,
-      limit,
+      totalAmount: preciseNumber(activeSum ?? 0),
+      activeCount,
+      // Sin paginación, la "página" es el conjunto completo.
+      limit: paginate ? (query.limit as number) : total,
       offset,
     };
   }
