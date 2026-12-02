@@ -48,6 +48,16 @@ export class CompanyResponseDto {
   @ApiProperty({ example: false })
   catalog_group_by_category!: boolean;
 
+  @ApiProperty({ example: false })
+  catalog_whatsapp_enabled!: boolean;
+
+  @ApiPropertyOptional({
+    example: '573001234567',
+    nullable: true,
+    description: 'Número del botón de WhatsApp del catálogo (solo dígitos, con indicativo).',
+  })
+  catalog_whatsapp_number!: string | null;
+
   @ApiPropertyOptional({
     example: '/product-images/serve?o=...',
     nullable: true,
@@ -80,6 +90,8 @@ export function toCompanyResponseDto(
     catalog_slug: company.catalog_slug ?? null,
     catalog_enabled: company.catalog_enabled ?? false,
     catalog_group_by_category: company.catalog_group_by_category ?? false,
+    catalog_whatsapp_enabled: company.catalog_whatsapp_enabled ?? false,
+    catalog_whatsapp_number: company.catalog_whatsapp_number ?? null,
     catalog_cover_image_url: catalogCoverImageUrl,
     created_at: company.created_at.toISOString(),
     updated_at: company.updated_at.toISOString(),

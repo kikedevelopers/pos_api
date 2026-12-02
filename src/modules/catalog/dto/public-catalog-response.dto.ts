@@ -66,6 +66,14 @@ export class CatalogBusinessDto {
    */
   @ApiPropertyOptional({ example: '/product-images/serve?o=...', nullable: true })
   cover_image_url!: string | null;
+
+  /**
+   * Número del botón flotante de WhatsApp (solo dígitos, con indicativo, listo
+   * para `wa.me`), o `null` si el negocio no habilitó el botón → la landing no
+   * lo pinta.
+   */
+  @ApiPropertyOptional({ example: '573001234567', nullable: true })
+  whatsapp_number!: string | null;
 }
 
 /** Respuesta de `GET /catalog/:slug`. */

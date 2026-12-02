@@ -170,6 +170,21 @@ export class Company {
   catalog_group_by_category!: boolean;
 
   /**
+   * Catálogo público: mostrar el botón flotante "Escríbenos por WhatsApp".
+   * Habilitarlo exige `catalog_whatsapp_number` (service + CHECK en BD).
+   */
+  @Column({ type: 'boolean', default: false })
+  catalog_whatsapp_enabled!: boolean;
+
+  /**
+   * Número al que abre el chat el botón de WhatsApp del catálogo, NORMALIZADO
+   * a formato internacional de solo dígitos (`573001234567`), listo para
+   * `wa.me`. `null` = sin configurar. Ver `validateWhatsappNumber`.
+   */
+  @Column({ type: 'text', nullable: true })
+  catalog_whatsapp_number!: string | null;
+
+  /**
    * Ruta en GCS de la imagen de portada (hero) del catálogo público
    * (`inventory_items/<company_id>/catalog-cover-...`, misma carpeta que el
    * inventario para reutilizar el proxy firmado). `null` = sin portada → la
