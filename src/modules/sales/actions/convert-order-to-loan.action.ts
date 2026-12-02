@@ -3,6 +3,7 @@ import { DataSource, QueryFailedError, type EntityManager } from 'typeorm';
 
 import { GetEnableThirdPartyLoanAction } from '@/modules/app-settings/actions/get-enable-third-party-loan.action';
 import { adjustInventory } from '@/modules/products/internal/adjust-inventory.helper';
+import { variantOf } from '@/modules/products/internal/variant-of';
 
 import { SaleStatusEventType } from '../entities/sale-status-history.entity';
 import { SaleInvoiceLine } from '../entities/sale-invoice-line.entity';
@@ -260,6 +261,7 @@ export class ConvertOrderToLoanAction {
         quantity: Number(l.quantity),
         packaging_value: l.packaging_value,
         combo_recipe: l.combo_recipe,
+        ...variantOf(l.variant_id),
       }));
       // El override solo lo concede el rol owner (único que llega hasta aquí).
       const allowOverrideStock = dto.override_stock === true && actor.type === 'owner';

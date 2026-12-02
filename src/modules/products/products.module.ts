@@ -23,8 +23,10 @@ import { InventoryMovement } from './entities/inventory-movement.entity';
 import { InventoryShare } from './entities/inventory-share.entity';
 import { Product } from './entities/product.entity';
 import { ProductPrice } from './entities/product-price.entity';
+import { ProductVariant } from './entities/product-variant.entity';
 import { ProductsController } from './products.controller';
 import { ProductsService } from './products.service';
+import { AttachProductVariantsAction } from './actions/attach-product-variants.action';
 
 /**
  * Módulo `products` — Fase 3 + Fase 3A.
@@ -43,7 +45,13 @@ import { ProductsService } from './products.service';
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Product, ProductPrice, InventoryMovement, InventoryShare]),
+    TypeOrmModule.forFeature([
+      Product,
+      ProductPrice,
+      ProductVariant,
+      InventoryMovement,
+      InventoryShare,
+    ]),
     PackagingsModule,
     // Imágenes de los items: subir/quitar desde `/inventory/:id/image`, firmar
     // las URLs de los listados y copiar el archivo al duplicar o clonar.
@@ -54,6 +62,7 @@ import { ProductsService } from './products.service';
   ],
   controllers: [ProductsController],
   providers: [
+    AttachProductVariantsAction,
     ProductsService,
     FindAllProductsAction,
     FindProductByIdAction,

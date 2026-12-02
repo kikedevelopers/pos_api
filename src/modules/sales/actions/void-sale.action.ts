@@ -30,6 +30,7 @@ import {
 } from '@/modules/financial-movements/entities/financial-movement.entity';
 import { FinancialMovementsService } from '@/modules/financial-movements/financial-movements.service';
 import { adjustInventory } from '@/modules/products/internal/adjust-inventory.helper';
+import { toVariantId, variantOf } from '@/modules/products/internal/variant-of';
 import { IncrementTicketNumberAction } from '@/modules/ticket-settings/actions/increment-ticket-number.action';
 import { TicketSettingType } from '@/modules/ticket-settings/entities/ticket-setting.entity';
 import { Wallet } from '@/modules/wallets/entities/wallet.entity';
@@ -197,6 +198,8 @@ export class VoidSaleAction {
         // Factor congelado en la línea → simetría exacta DEDUCT↔RETURN.
         packaging_value: l.packaging_value,
         combo_recipe: l.combo_recipe,
+        // VARIANTES: devuelve a la MISMA variante que descontó el cobro.
+        ...variantOf(l.variant_id),
       }));
       await adjustInventory(manager, companyId, inventoryLines, 'RETURN', {
         reason: 'SALE_VOID',
@@ -380,6 +383,8 @@ export class VoidSaleAction {
         packaging_value: l.packaging_value ?? null,
         // FIX #3: y con la MISMA receta de combo con que se descontó.
         combo_recipe: l.combo_recipe ?? null,
+        // VARIANTES: la variante de la línea consolidada.
+        variant_id: toVariantId(l.variant_id) === null ? null : String(l.variant_id),
       }));
       await manager.insert(CreditNoteLine, noteLines);
 
@@ -394,6 +399,7 @@ export class VoidSaleAction {
           // FIX #3: receta congelada — el combo se re-explota EXACTAMENTE igual
           // que al vender, aunque hoy tenga otros componentes.
           combo_recipe: l.combo_recipe ?? null,
+          ...variantOf(l.variant_id),
         })),
         'RETURN',
         {

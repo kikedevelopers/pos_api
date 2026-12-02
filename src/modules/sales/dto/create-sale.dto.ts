@@ -242,6 +242,19 @@ export class CreateSaleLineDto {
   @IsString()
   @MaxLength(500, { message: 'note no puede exceder 500 caracteres' })
   note?: string | null;
+
+  @ApiPropertyOptional({
+    example: 12,
+    nullable: true,
+    description:
+      'VARIANTE vendida (product_variants.id) del producto dueño del stock. Opcional: sin ella la ' +
+      'línea mueve solo el stock total. Se ignora si el negocio tiene las variantes apagadas.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'variant_id debe ser entero' })
+  @Min(1, { message: 'variant_id debe ser >= 1' })
+  variant_id?: number | null;
 }
 
 /**

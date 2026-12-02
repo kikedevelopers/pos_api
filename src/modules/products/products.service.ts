@@ -30,6 +30,10 @@ import type { QuickCreateProductDto } from './dto/quick-create-product.dto';
 import type { SupplierHistoryResponseDto } from './dto/supplier-history-response.dto';
 import type { UpdateProductDto } from './dto/update-product.dto';
 import type { Product } from './entities/product.entity';
+import {
+  AttachProductVariantsAction,
+  type VariantAttachable,
+} from './actions/attach-product-variants.action';
 
 export type { ProductCreator } from './actions/create-product.action';
 export type { QuickProductCreator } from './actions/quick-create-product.action';
@@ -55,7 +59,13 @@ export class ProductsService {
     private readonly quickCreateProductAction: QuickCreateProductAction,
     private readonly findSupplierHistoryAction: FindSupplierHistoryAction,
     private readonly compareProductPricesAction: CompareProductPricesAction,
+    private readonly attachProductVariantsAction: AttachProductVariantsAction,
   ) {}
+
+  /** VARIANTES: adjunta `variants` a los bases si el negocio tiene la feature activa. */
+  attachVariants<T extends VariantAttachable>(dtos: T[], companyId: number): Promise<T[]> {
+    return this.attachProductVariantsAction.execute(dtos, companyId);
+  }
 
   findAll(companyId: number, query: InventoryQueryDto): Promise<Product[]> {
     return this.findAllProductsAction.execute(companyId, query);

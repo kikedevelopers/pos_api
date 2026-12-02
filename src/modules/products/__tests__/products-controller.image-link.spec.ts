@@ -52,6 +52,8 @@ describe('ProductsController.findAll · vínculo de imagen presentación→base'
   function buildController(products: Product[]) {
     const productsService = {
       findAll: jest.fn().mockResolvedValue(products),
+      // Variantes apagadas: el adjunto es un passthrough.
+      attachVariants: jest.fn(<T>(dtos: T[]) => Promise.resolve(dtos)),
     };
     // Doble del firmador: "firma" cada ruta recibida como signed://<ruta>.
     const productImagesService = {

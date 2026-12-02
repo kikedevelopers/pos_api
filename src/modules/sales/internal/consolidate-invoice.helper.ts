@@ -9,6 +9,7 @@ import type { ComboRecipeSnapshot } from '@/modules/products/internal/adjust-inv
 import { SaleInvoiceLine } from '../entities/sale-invoice-line.entity';
 import type { TicketType } from '../entities/sale-invoice.entity';
 import { SaleInvoice } from '../entities/sale-invoice.entity';
+import { toVariantId } from '@/modules/products/internal/variant-of';
 
 /**
  * Línea consolidada — espejo PlacePos `ConsolidatedLine`. Representa el
@@ -53,6 +54,12 @@ export interface ConsolidatedLine {
    * que el DEDUCT descontó, aunque la receta se haya editado entre medias.
    */
   combo_recipe?: ComboRecipeSnapshot | null;
+  /**
+   * VARIANTES (PÚBLICO — sí viaja al cliente): variante de la línea viva. El
+   * flujo de edición la rehidrata en el carrito para que la línea conserve su
+   * identidad (producto, precio, variante). `null`/ausente = sin variante.
+   */
+  variant_id?: number | null;
 }
 
 /**
@@ -106,6 +113,8 @@ export interface NoteSnapshot {
     packaging_value: number | null;
     /** FIX #3: snapshot de la receta del combo de la línea de la nota. */
     combo_recipe: ComboRecipeSnapshot | null;
+    /** VARIANTES: variante de la línea de la nota (null = sin variante). */
+    variant_id?: number | null;
   }>;
 }
 
@@ -135,8 +144,20 @@ export interface AdjustmentTotals {
  * ventas con la misma referencia repetida) y las de precio distinto conviven
  * como líneas separadas, que es lo que de verdad pasó en la venta.
  */
-export const lineKey = (itemId: number, price: number): string =>
-  `${itemId}|${preciseNumber(toBig(price), 2)}`;
+export const lineKey = (itemId: number, price: number, variantId?: number | null): string =>
+  toVariantId(variantId) !== null
+    ? `${itemId}|${preciseNumber(toBig(price), 2)}|v${Number(variantId)}`
+    : `${itemId}|${preciseNumber(toBig(price), 2)}`;
+
+/**
+ * VARIANTES: la identidad de una línea es (producto, precio, variante). Sin
+ * variante la clave es EXACTAMENTE la de siempre (`producto|precio`), así que
+ * toda venta sin variantes se consolida igual que antes.
+ */
+const keyOf = (line: { item_id: number; price: number; variant_id?: number | null }): string =>
+  lineKey(line.item_id, line.price, line.variant_id ?? null);
+
+const sameVariant = (a?: number | null, b?: number | null): boolean => (a ?? null) === (b ?? null);
 
 /**
  * Aplica una línea de NC (CREDIT) sobre el mapa vivo: resta cantidad o
@@ -146,13 +167,23 @@ function applyCreditAdjustment(
   linesMap: Map<string, ConsolidatedLine>,
   noteLine: NoteSnapshot['lines'][number],
 ): void {
-  const key = lineKey(noteLine.item_id, noteLine.price);
+  const key = keyOf(noteLine);
   let targetKey: string | undefined = linesMap.has(key) ? key : undefined;
   if (targetKey === undefined) {
     // La nota no casa en precio con ninguna línea viva (nota antigua, o precio
     // editado entre medias). Antes de descartarla se busca el producto: dejar
     // de aplicarla la haría desaparecer del consolidado y la venta quedaría
-    // reportada por un valor que ya nadie le cobró.
+    // reportada por un valor que ya nadie le cobró. VARIANTES: se prefiere la
+    // línea del mismo producto Y la misma variante; si no hay, cualquiera del
+    // producto (sin variantes, idéntico a antes).
+    for (const [k, line] of linesMap) {
+      if (line.item_id === noteLine.item_id && sameVariant(line.variant_id, noteLine.variant_id)) {
+        targetKey = k;
+        break;
+      }
+    }
+  }
+  if (targetKey === undefined) {
     for (const [k, line] of linesMap) {
       if (line.item_id === noteLine.item_id) {
         targetKey = k;
@@ -190,7 +221,7 @@ function applyDebitAdjustment(
   linesMap: Map<string, ConsolidatedLine>,
   noteLine: NoteSnapshot['lines'][number],
 ): void {
-  const key = lineKey(noteLine.item_id, noteLine.price);
+  const key = keyOf(noteLine);
   const existing = linesMap.get(key);
   if (existing) {
     // Misma referencia al mismo precio: es la misma línea, se acumula.
@@ -231,6 +262,7 @@ function applyDebitAdjustment(
     // FIX #2 / #3: la línea consolidada nace de una ND → hereda sus snapshots.
     packaging_value: noteLine.packaging_value,
     combo_recipe: noteLine.combo_recipe,
+    variant_id: noteLine.variant_id ?? null,
   });
 }
 
@@ -244,7 +276,7 @@ export function buildConsolidatedLines(
 ): ConsolidatedLine[] {
   const linesMap = new Map<string, ConsolidatedLine>();
   for (const line of originalLines) {
-    const key = lineKey(line.item_id, line.price);
+    const key = keyOf(line);
     const existing = linesMap.get(key);
     if (!existing) {
       linesMap.set(key, { ...line });
@@ -319,6 +351,8 @@ function mapInvoiceLine(l: SaleInvoiceLine): ConsolidatedLine {
     // FIX #3 (interno): receta congelada de la línea original (null = legacy
     // o línea que no vende un combo).
     combo_recipe: l.combo_recipe,
+    // VARIANTES (público): variante vendida (null = sin variante).
+    variant_id: toVariantId(l.variant_id),
   };
 }
 
@@ -337,6 +371,7 @@ function mapNoteSnapshot(cn: CreditNote, lines: CreditNoteLine[]): NoteSnapshot 
       packaging_value: l.packaging_value,
       // FIX #3: receta congelada de la línea de la nota (null = legacy).
       combo_recipe: l.combo_recipe,
+      variant_id: toVariantId(l.variant_id),
     })),
   };
 }

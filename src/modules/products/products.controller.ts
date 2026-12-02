@@ -140,6 +140,8 @@ export class ProductsController {
     // Las URLs firmadas se resuelven en UN lote contra el caché en memoria: sin
     // esto, un catálogo con foto firmaría una URL por producto en cada refresco
     // y agotaría la cuota de firma de Google.
+    // VARIANTES: no-op (respuesta idéntica) con la feature apagada.
+    await this.productsService.attachVariants(dtos, companyId);
     return this.attachImageUrls(dtos, companyId, parentImageById);
   }
 
@@ -295,7 +297,10 @@ export class ProductsController {
       }
     }
     const [dto] = await this.attachImageUrls(
-      [toProductResponseDto(product, parentStock)],
+      await this.productsService.attachVariants(
+        [toProductResponseDto(product, parentStock)],
+        companyId,
+      ),
       companyId,
       parentImageById,
     );
