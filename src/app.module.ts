@@ -73,6 +73,7 @@ import { RolesModule } from './modules/roles/roles.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { SalesAgentModule } from './modules/sales-agent/sales-agent.module';
 import { PushNotificationsModule } from './modules/push-notifications/push-notifications.module';
+import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { CatalogKnowledgeModule } from './modules/catalog-knowledge/catalog-knowledge.module';
 import { SubscriptionGuard } from './modules/subscriptions/subscription.guard';
 import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module';
@@ -257,6 +258,7 @@ import { WalletsModule } from './modules/wallets/wallets.module';
     // Place VENDEDOR en canales de chat (Telegram). Aislado del asistente `ai`.
     SalesAgentModule,
     PushNotificationsModule,
+    IntegrationsModule,
     // Ficha "Para el asistente" + búsqueda por significado del catálogo.
     CatalogKnowledgeModule,
     // Fase 7 — Notas crédito/débito (depende de Sales).
