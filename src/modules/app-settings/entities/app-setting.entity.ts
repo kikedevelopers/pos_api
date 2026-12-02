@@ -37,6 +37,11 @@ export const APP_SETTING_KEYS = {
   // admins (owner o empleado con rol admin, vía canAccessSettings). Default
   // false: la barra viene oculta hasta que un admin la active.
   SHOW_DAILY_QUOTA_BAR: 'show_daily_quota_bar',
+  // VARIANTES DE PRODUCTO (colores, tallas...). Con el flag apagado (default:
+  // fila ausente ⇒ false) las variantes quedan SUSPENDIDAS por completo: el
+  // formulario no las muestra, el POS no las pide y el motor de inventario no
+  // las mueve (el producto se sigue vendiendo con su stock total).
+  ENABLE_PRODUCT_VARIANTS: 'enable_product_variants',
   // Ventana de Cobro de Pedido — visibilidad de medios de pago del POS.
   //   - `enable_credit_payment`: muestra la tarjeta "Crédito". Default TRUE
   //     (fila ausente ⇒ crédito visible, comportamiento histórico).

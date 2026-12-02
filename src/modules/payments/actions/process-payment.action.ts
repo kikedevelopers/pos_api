@@ -19,6 +19,7 @@ import {
 } from '@/modules/financial-movements/entities/financial-movement.entity';
 import { FinancialMovementsService } from '@/modules/financial-movements/financial-movements.service';
 import { adjustInventory } from '@/modules/products/internal/adjust-inventory.helper';
+import { variantOf } from '@/modules/products/internal/variant-of';
 import { recomputeSalePoints } from '@/modules/sales/internal/customer-points.helper';
 import { freeOrderTable } from '@/modules/sales/internal/resolve-order-table.helper';
 import { assertMarginAboveMinimum } from '@/modules/sales/internal/margin-guard.helper';
@@ -517,6 +518,8 @@ export class ProcessPaymentAction {
         // FIX #3: receta del combo CONGELADA al crear la línea. Lo que se
         // descuenta aquí es EXACTAMENTE lo que devolverá la anulación / NC.
         combo_recipe: l.combo_recipe,
+        // VARIANTES: variante congelada en la línea (null = solo el total).
+        ...variantOf(l.variant_id),
       }));
       // Paridad PlacePos: el override_stock solo lo concede el rol del actor.
       // Si un employee/manager envía la flag, se ignora silenciosamente — el

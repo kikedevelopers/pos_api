@@ -13,8 +13,11 @@ import {
   type InventoryMovementReferenceType,
 } from '../entities/inventory-movement.entity';
 import { Product, ProductType } from '../entities/product.entity';
+import { ProductVariant } from '../entities/product-variant.entity';
 
 import { resolveAccessibleProducts } from './accessible-products.helper';
+import { isProductVariantsEnabled } from './product-variants.helper';
+import { toVariantId } from './variant-of';
 
 /**
  * Línea de inventario que entra al ajuste. `quantity` está en la unidad de
@@ -42,6 +45,15 @@ export interface InventoryLineItem {
    * subir una cantidad devuelve más de lo que se descontó.
    */
   combo_recipe?: ComboRecipeSnapshot | null;
+  /**
+   * VARIANTES — variante CONGELADA de la línea (`product_variants.id`). Si
+   * llega, además del total (`products.stock` del dueño del stock) se mueve el
+   * stock de esa variante con el MISMO delta. `null`/ausente = solo el total
+   * (comportamiento de siempre). Solo se aplica si la company dueña del stock
+   * tiene activo `enable_product_variants` y la variante está activa y
+   * pertenece al producto destino; si no, se mueve solo el total.
+   */
+  variant_id?: number | null;
 }
 
 /** Una fila de la receta congelada: qué componente y cuánto, en unidad mínima. */
@@ -357,17 +369,131 @@ function computeStockDeltas(
       );
     }
     const targetId = product.parent_id ?? product.id;
-    const packagingValue =
-      typeof line.packaging_value === 'number' && line.packaging_value > 0
-        ? line.packaging_value
-        : product.packaging_id
-          ? (packagingMap.get(product.packaging_id) ?? 1)
-          : 1;
-    const unitsBig = new Big(line.quantity).times(packagingValue);
+    const unitsBig = lineUnits(line, product, packagingMap);
     const current = stockDeltas.get(targetId) ?? new Big(0);
     stockDeltas.set(targetId, current.plus(unitsBig));
   }
   return stockDeltas;
+}
+
+/**
+ * Unidades (en la unidad mínima del dueño del stock) que mueve una línea:
+ *   qty × (snapshot packaging_value ?? packaging vigente ?? 1)
+ */
+function lineUnits(
+  line: InventoryLineItem,
+  product: ProductRef,
+  packagingMap: Map<number, number>,
+): Big {
+  const packagingValue =
+    typeof line.packaging_value === 'number' && line.packaging_value > 0
+      ? line.packaging_value
+      : product.packaging_id
+        ? (packagingMap.get(product.packaging_id) ?? 1)
+        : 1;
+  return new Big(line.quantity).times(packagingValue);
+}
+
+const hasVariant = (line: InventoryLineItem): boolean => toVariantId(line.variant_id) !== null;
+
+/**
+ * VARIANTES — aplica a cada variante el mismo delta que su línea aplicó al
+ * total. Se ejecuta DESPUÉS de mover `products.stock` (orden de locks:
+ * productos → variantes, por id ascendente, igual que el formulario).
+ *
+ * Se ignora (y solo se mueve el total) cuando: la company dueña del stock
+ * tiene las variantes apagadas, la variante está archivada o no pertenece al
+ * producto destino. Así una variante nunca puede abortar un flujo que sin
+ * variantes pasaría, salvo el control estricto de stock (si está activo, una
+ * variante sin unidades bloquea igual que un producto sin unidades).
+ */
+async function applyVariantDeltas(
+  manager: EntityManager,
+  args: {
+    lines: InventoryLineItem[];
+    productMap: Map<number, ProductRef>;
+    packagingMap: Map<number, number>;
+    locked: Map<number, LockedTarget>;
+    direction: AdjustDirection;
+    overrideStock: boolean;
+    resolveStrict: (ownerCompanyId: number) => Promise<boolean>;
+  },
+): Promise<void> {
+  const variantLines = args.lines.filter(hasVariant);
+  if (variantLines.length === 0) {
+    return;
+  }
+
+  const enabledByOwner = new Map<number, boolean>();
+  const deltas = new Map<number, { targetId: number; units: Big }>();
+  for (const line of variantLines) {
+    const product = args.productMap.get(line.item_id);
+    if (!product) {
+      continue;
+    }
+    const targetId = product.parent_id ?? product.id;
+    const target = args.locked.get(targetId);
+    if (!target) {
+      continue;
+    }
+    let enabled = enabledByOwner.get(target.ownerCompanyId);
+    if (enabled === undefined) {
+      enabled = await isProductVariantsEnabled(manager, target.ownerCompanyId);
+      enabledByOwner.set(target.ownerCompanyId, enabled);
+    }
+    if (!enabled) {
+      continue;
+    }
+    const variantId = Number(line.variant_id);
+    const current = deltas.get(variantId);
+    const units = lineUnits(line, product, args.packagingMap);
+    deltas.set(variantId, {
+      targetId,
+      units: current ? current.units.plus(units) : units,
+    });
+  }
+  if (deltas.size === 0) {
+    return;
+  }
+
+  const rows = await manager
+    .getRepository(ProductVariant)
+    .createQueryBuilder('v')
+    .setLock('pessimistic_write')
+    .select(['v.id', 'v.product_id', 'v.name', 'v.stock'])
+    .where('v.id IN (:...ids) AND v.is_archived = false', {
+      ids: [...deltas.keys()].sort((a, b) => a - b).map(String),
+    })
+    .orderBy('v.id', 'ASC')
+    .getMany();
+
+  const sign = args.direction === 'DEDUCT' ? -1 : 1;
+  for (const row of rows) {
+    const delta = deltas.get(Number(row.id));
+    if (!delta || Number(row.product_id) !== delta.targetId) {
+      continue;
+    }
+    const rounded = delta.units.round(4, Big.roundHalfUp);
+    if (rounded.eq(0)) {
+      continue;
+    }
+    const target = args.locked.get(delta.targetId) as LockedTarget;
+    const stockBefore = new Big(Number(row.stock));
+    const stockAfter = stockBefore.plus(rounded.times(sign)).round(4, Big.roundHalfUp);
+    const strict = await args.resolveStrict(target.ownerCompanyId);
+    if (strict && args.direction === 'DEDUCT' && !args.overrideStock && stockAfter.lt(0)) {
+      throw new InsufficientStockError(
+        `${target.name} (${row.name})`,
+        stockBefore.toString(),
+        rounded.toString(),
+      );
+    }
+    await manager.update(
+      ProductVariant,
+      { id: String(row.id), product_id: String(delta.targetId) },
+      { stock: stockAfter.toNumber() },
+    );
+  }
 }
 
 interface LockedTarget {
@@ -570,6 +696,18 @@ export async function adjustInventory(
       createdById: ctx.actorUserId ?? null,
     });
   }
+
+  // VARIANTES: mismo delta sobre la variante de cada línea que la traiga. Si
+  // ninguna línea trae variante no hay ni una consulta extra.
+  await applyVariantDeltas(manager, {
+    lines: effectiveLines,
+    productMap,
+    packagingMap,
+    locked,
+    direction,
+    overrideStock: ctx.overrideStock === true,
+    resolveStrict,
+  });
 
   logger.debug({
     event: 'inventory.adjust.applied',

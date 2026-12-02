@@ -21,6 +21,7 @@ import {
   assertParentBelongsToCompany,
   assertParentIsNotCombo,
 } from '../internal/product-lookups';
+import { applyVariantsFromForm } from '../internal/product-variants.helper';
 import { loadParentTaxRateId, resolveTaxRatePercent } from '../internal/resolve-tax-rate.helper';
 
 /**
@@ -157,6 +158,15 @@ export class CreateProductAction {
       // Insertar prices. Cada uno copia `company_id` (denormalizado),
       // recalcula profit/margin y desglosa base/IVA con Big.js — fuente de
       // verdad servidor.
+      // VARIANTES: no-op si el payload no las trae o el negocio las tiene
+      // apagadas. Con variantes, `stock = Σ variantes`.
+      await applyVariantsFromForm(manager, {
+        companyId,
+        product: saved,
+        inputs: dto.variants,
+        actor: createdBy,
+      });
+
       const priceRows = dto.prices.map((p) =>
         buildPriceRow(p, saved, resolvedCost, createdBy, taxRatePercent),
       );

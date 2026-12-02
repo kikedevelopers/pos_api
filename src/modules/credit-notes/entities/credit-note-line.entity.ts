@@ -212,6 +212,15 @@ export class CreditNoteLine {
   @Column({ type: 'jsonb', nullable: true })
   combo_recipe!: ComboRecipeSnapshot | null;
 
+  /**
+   * VARIANTES — snapshot de la variante (`product_variants`) de esta línea.
+   * `null` = línea sin variante (comportamiento de siempre). Hermano de
+   * `packaging_value`: viaja al motor de inventario para que el DEDUCT y su
+   * RETURN muevan la MISMA variante.
+   */
+  @Column({ type: 'bigint', nullable: true })
+  variant_id!: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;
 }

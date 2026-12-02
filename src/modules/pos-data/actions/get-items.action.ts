@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 
 import { ProductType } from '@/modules/products/entities/product.entity';
 import {
@@ -14,6 +14,10 @@ import {
   computeChildStockDisplay,
   computeStockDisplay,
 } from '@/modules/products/internal/compute-stock-display';
+import {
+  isProductVariantsEnabled,
+  loadActiveVariantsByProduct,
+} from '@/modules/products/internal/product-variants.helper';
 
 /**
  * Item normalizado expuesto al frontend POS. Réplica del shape PlacePos
@@ -69,6 +73,68 @@ export interface PosItem {
    * (PWA); el POS no la muestra en la tarjeta. `null` si nunca se cargó.
    */
   description: string | null;
+  /**
+   * VARIANTES del producto dueño del stock (una presentación hereda las de su
+   * base). Solo viaja si la company dueña tiene la feature activa y el producto
+   * tiene variantes; ausente en cualquier otro caso (payload idéntico al de
+   * siempre).
+   */
+  variants?: PosItemVariant[];
+}
+
+/** Variante vendible en el POS. */
+export interface PosItemVariant {
+  id: number;
+  name: string;
+  /** Disponibilidad en la MISMA unidad que `PosItem.stock` de este item. */
+  stock: number;
+  /** Stock CRUDO en unidad mínima (base para el caché optimista del POS). */
+  stock_units: number;
+}
+
+/**
+ * VARIANTES: adjunta a cada item (no combo) las variantes ACTIVAS de su
+ * producto dueño del stock, convirtiendo su stock a la unidad del item (igual
+ * que `stock`: paquetes del base, o unidades de la presentación). No-op si
+ * ninguna company dueña tiene la feature activa.
+ */
+export async function attachPosItemVariants(
+  manager: EntityManager,
+  items: PosItem[],
+): Promise<PosItem[]> {
+  const candidates = items.filter((i) => i.product_type !== ProductType.COMBO);
+  if (candidates.length === 0) {
+    return items;
+  }
+  const owners = [...new Set(candidates.map((i) => i.owner_company_id))];
+  const enabledOwners = new Set<number>();
+  for (const owner of owners) {
+    if (await isProductVariantsEnabled(manager, owner)) {
+      enabledOwners.add(owner);
+    }
+  }
+  if (enabledOwners.size === 0) {
+    return items;
+  }
+  const eligible = candidates.filter((i) => enabledOwners.has(i.owner_company_id));
+  const byProduct = await loadActiveVariantsByProduct(
+    manager,
+    eligible.map((i) => i.parent_id ?? i.id),
+  );
+  for (const item of eligible) {
+    const variants = byProduct.get(item.parent_id ?? item.id);
+    if (!variants || variants.length === 0) {
+      continue;
+    }
+    const packagingValue = item.packaging?.value ?? null;
+    item.variants = variants.map((v) => ({
+      id: v.id,
+      name: v.name,
+      stock: computeStockDisplay(v.stock, packagingValue),
+      stock_units: v.stock,
+    }));
+  }
+  return items;
 }
 
 /**
@@ -345,6 +411,6 @@ export class GetItemsAction {
       items.push(...children);
     }
 
-    return items;
+    return attachPosItemVariants(this.dataSource.manager, items);
   }
 }

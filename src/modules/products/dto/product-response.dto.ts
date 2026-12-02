@@ -10,6 +10,7 @@ import {
 } from '@/modules/products/internal/compute-stock-display';
 
 import { ComboComponentNestedDto } from './combo-component.dto';
+import { ProductVariantResponseDto } from './product-variant.dto';
 
 /**
  * Shape de respuesta de packaging anidado dentro de Product. Espejo PlacePos:
@@ -240,6 +241,14 @@ export class ProductResponseDto {
    */
   @ApiPropertyOptional({ type: [ComboComponentNestedDto], nullable: true })
   components!: ComboComponentNestedDto[] | null;
+
+  /**
+   * VARIANTES activas de un producto BASE (stock en unidad mínima). Solo se
+   * adjunta si el negocio tiene las variantes activas; ausente en cualquier
+   * otro caso (el front lo trata como OPCIONAL — version-skew).
+   */
+  @ApiPropertyOptional({ type: [ProductVariantResponseDto] })
+  variants?: ProductVariantResponseDto[];
 }
 
 /**
@@ -285,7 +294,8 @@ export function toProductResponseDto(
     parent_id: p.parent_id === null ? null : Number(p.parent_id),
     packaging_id: p.packaging_id === null ? null : Number(p.packaging_id),
     category_id: p.category_id === null ? null : Number(p.category_id),
-    tax_rate_id: p.tax_rate_id === null || p.tax_rate_id === undefined ? null : Number(p.tax_rate_id),
+    tax_rate_id:
+      p.tax_rate_id === null || p.tax_rate_id === undefined ? null : Number(p.tax_rate_id),
     image: p.image ?? null,
     // La firma es asíncrona y se resuelve en lote fuera del mapper (ver
     // `ProductsController.attachImageUrls`): firmar aquí obligaría a una

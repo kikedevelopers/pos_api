@@ -12,6 +12,7 @@ import {
 
 import type { UpdateProductDto } from '../dto/update-product.dto';
 import { Product, ProductType } from '../entities/product.entity';
+import { applyVariantsFromForm } from '../internal/product-variants.helper';
 import {
   assertNotUsedInActiveCombos,
   clearComboComponents,
@@ -374,6 +375,20 @@ export class UpdateProductAction {
           });
         }
       }
+
+      // VARIANTES: no-op si el payload no las trae o el negocio las tiene
+      // apagadas. Con variantes, `stock = Σ variantes` (pisa el `stock` del
+      // patch, que el formulario manda como suma de todos modos).
+      await applyVariantsFromForm(manager, {
+        companyId,
+        product: {
+          id: String(id),
+          parent_id: finalParentId === null ? null : String(finalParentId),
+          product_type: finalProductType,
+        },
+        inputs: dto.variants,
+        actor,
+      });
 
       return manager.findOneOrFail(Product, {
         where: { id: String(id), company_id: String(companyId) },

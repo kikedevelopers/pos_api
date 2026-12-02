@@ -33,7 +33,9 @@ import {
   adjustInventory,
   type ComboRecipeSnapshot,
 } from '@/modules/products/internal/adjust-inventory.helper';
+import { toVariantId, variantOf } from '@/modules/products/internal/variant-of';
 import { resolveComboRecipes } from '@/modules/products/internal/resolve-combo-recipe.helper';
+import { resolveLineVariants } from '@/modules/products/internal/product-variants.helper';
 import { resolvePackagingValues } from '@/modules/products/internal/resolve-packaging-value.helper';
 import { IncrementTicketNumberAction } from '@/modules/ticket-settings/actions/increment-ticket-number.action';
 import { TicketSettingType } from '@/modules/ticket-settings/entities/ticket-setting.entity';
@@ -102,6 +104,12 @@ export interface PlacePosLineDifference {
    * vigente en el emisor de la ND.
    */
   combo_recipe: ComboRecipeSnapshot | null;
+  /**
+   * VARIANTES: variante de la línea. `removed`/`reduced` la copian de la línea
+   * consolidada (la que se descontó); `added`/`increased` la toman del carrito
+   * (ya validada). `null` = sin variante → solo se mueve el total.
+   */
+  variant_id: number | null;
 }
 
 /**
@@ -240,13 +248,16 @@ export class UpdateSaleAction {
       dto.items.map((item) => Number(item.item_id)),
       true,
     );
-    const lineRows = dto.items.map((item) =>
+    // VARIANTES: variante validada por línea (null si no trae o están apagadas).
+    const variantByLine = await resolveLineVariants(manager, companyId, dto.items);
+    const lineRows = dto.items.map((item, index) =>
       mapPayloadLineToRow(
         item,
         sale.id,
         companyId,
         packagingValueByItem.get(Number(item.item_id)) ?? null,
         comboRecipeByItem.get(Number(item.item_id)) ?? null,
+        variantByLine[index],
       ),
     );
     await manager.insert(SaleInvoiceLine, lineRows);
@@ -342,9 +353,17 @@ export class UpdateSaleAction {
       };
     }
 
+    // VARIANTES: se validan y normalizan ANTES del delta (null si la línea no
+    // trae variante o el negocio las tiene apagadas), porque forman parte de la
+    // identidad de la línea.
+    const resolvedVariants = await resolveLineVariants(manager, companyId, dto.items);
+    const itemsWithVariants = dto.items.map((item, index) => ({
+      ...item,
+      variant_id: resolvedVariants[index],
+    }));
     const { removedOrReduced, addedOrIncreased } = calculatePlacePosLineDifferences(
       consolidated.lines,
-      dto.items,
+      itemsWithVariants,
     );
 
     if (removedOrReduced.length === 0 && addedOrIncreased.length === 0) {
@@ -726,6 +745,7 @@ export class UpdateSaleAction {
       packaging_value: l.packaging_value,
       // FIX #3: receta congelada — idéntico criterio.
       combo_recipe: l.combo_recipe,
+      variant_id: l.variant_id === null ? null : String(l.variant_id),
     }));
     await manager.insert(CreditNoteLine, cnLines);
 
@@ -737,6 +757,7 @@ export class UpdateSaleAction {
         quantity: l.quantity,
         packaging_value: l.packaging_value,
         combo_recipe: l.combo_recipe,
+        ...variantOf(l.variant_id),
       })),
       'RETURN',
       {
@@ -842,6 +863,7 @@ export class UpdateSaleAction {
       // FIX #2: factor resuelto del producto vigente — el mismo que se pasa al
       // DEDUCT (simetría con el RETURN si luego se anula/edita esta ND).
       packaging_value: l.packaging_value,
+      variant_id: l.variant_id === null ? null : String(l.variant_id),
     }));
     await manager.insert(CreditNoteLine, dnLines);
 
@@ -853,6 +875,7 @@ export class UpdateSaleAction {
         quantity: l.quantity,
         packaging_value: l.packaging_value,
         combo_recipe: l.combo_recipe,
+        ...variantOf(l.variant_id),
       })),
       'DEDUCT',
       {
@@ -1240,7 +1263,7 @@ export function calculatePlacePosLineDifferences(
   // líneas con la misma clave se ACUMULAN (nunca se pisan).
   const currentMap = new Map<string, ConsolidatedLine>();
   for (const line of consolidated) {
-    const key = lineKey(Number(line.item_id), Number(line.price));
+    const key = lineKey(Number(line.item_id), Number(line.price), line.variant_id ?? null);
     const existing = currentMap.get(key);
     if (existing) {
       currentMap.set(key, {
@@ -1256,7 +1279,7 @@ export function calculatePlacePosLineDifferences(
   // Dos líneas del carrito con el mismo producto Y precio son la misma línea.
   const newMap = new Map<string, { line: UpdateSaleLineDto; quantity: Big; total: Big }>();
   for (const line of payload) {
-    const key = lineKey(Number(line.item_id), Number(line.price));
+    const key = lineKey(Number(line.item_id), Number(line.price), line.variant_id ?? null);
     const existing = newMap.get(key);
     if (existing) {
       existing.quantity = existing.quantity.plus(toBig(line.quantity));
@@ -1288,6 +1311,7 @@ export function calculatePlacePosLineDifferences(
         packaging_value: currentLine.packaging_value ?? null,
         // FIX #3: y la receta con que se expandió (null = legacy / no combo).
         combo_recipe: currentLine.combo_recipe ?? null,
+        variant_id: currentLine.variant_id ?? null,
       });
       continue;
     }
@@ -1306,6 +1330,7 @@ export function calculatePlacePosLineDifferences(
         packaging_value: currentLine.packaging_value ?? null,
         // FIX #3: y la receta con que se expandió (null = legacy / no combo).
         combo_recipe: currentLine.combo_recipe ?? null,
+        variant_id: currentLine.variant_id ?? null,
       });
     }
   }
@@ -1326,6 +1351,7 @@ export function calculatePlacePosLineDifferences(
         // (helpers) antes de emitir la ND. Placeholder null aquí.
         packaging_value: null,
         combo_recipe: null,
+        variant_id: normalizeVariantId(newEntry.line.variant_id),
       });
       continue;
     }
@@ -1344,11 +1370,16 @@ export function calculatePlacePosLineDifferences(
         // (helpers) antes de emitir la ND. Placeholder null aquí.
         packaging_value: null,
         combo_recipe: null,
+        variant_id: normalizeVariantId(newEntry.line.variant_id),
       });
     }
   }
 
   return { removedOrReduced, addedOrIncreased };
+}
+
+function normalizeVariantId(value: number | null | undefined): number | null {
+  return toVariantId(value);
 }
 
 /**
@@ -1374,6 +1405,7 @@ interface SaleInvoiceLineInsertRow {
   margin: number;
   packaging_value: number | null;
   combo_recipe: ComboRecipeSnapshot | null;
+  variant_id: string | null;
 }
 
 /**
@@ -1388,6 +1420,7 @@ function mapPayloadLineToRow(
   companyId: number,
   packagingValue: number | null,
   comboRecipe: ComboRecipeSnapshot | null,
+  variantId: number | null = null,
 ): SaleInvoiceLineInsertRow {
   return {
     company_id: String(companyId),
@@ -1411,5 +1444,7 @@ function mapPayloadLineToRow(
     packaging_value: packagingValue,
     // FIX #3: snapshot de la receta vigente (null si la línea no vende un combo).
     combo_recipe: comboRecipe,
+    // VARIANTES: variante validada (null = sin variante).
+    variant_id: variantId === null ? null : String(variantId),
   };
 }

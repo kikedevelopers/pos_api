@@ -20,6 +20,7 @@ import { ProductType } from '@/modules/products/entities/product.entity';
 
 import { ComboComponentInputDto } from './combo-component.dto';
 import { ProductPriceInputDto } from './product-price.dto';
+import { ProductVariantInputDto } from './product-variant.dto';
 
 /**
  * Payload de `POST /inventory`.
@@ -172,7 +173,8 @@ export class CreateProductDto {
   @ApiPropertyOptional({
     example: false,
     default: false,
-    description: 'Catálogo público: marca el producto como fuera de stock (visible pero no disponible).',
+    description:
+      'Catálogo público: marca el producto como fuera de stock (visible pero no disponible).',
   })
   @IsOptional()
   @IsBoolean({ message: 'catalog_out_of_stock debe ser booleano' })
@@ -243,4 +245,17 @@ export class CreateProductDto {
   @ValidateNested({ each: true })
   @Type(() => ComboComponentInputDto)
   components?: ComboComponentInputDto[];
+
+  @ApiPropertyOptional({
+    type: [ProductVariantInputDto],
+    description:
+      'VARIANTES (colores, tallas...) de un producto BASE. Ausente = no se tocan. `[]` = el ' +
+      'producto deja de tener variantes. Con variantes, el servidor fija `stock = Σ variantes` ' +
+      '(ignora `stock`). Se ignora por completo si el negocio tiene las variantes apagadas.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductVariantInputDto)
+  variants?: ProductVariantInputDto[];
 }

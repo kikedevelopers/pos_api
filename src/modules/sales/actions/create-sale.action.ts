@@ -15,6 +15,7 @@ import { Product } from '@/modules/products/entities/product.entity';
 import { resolveAccessibleProducts } from '@/modules/products/internal/accessible-products.helper';
 import type { ComboRecipeSnapshot } from '@/modules/products/internal/adjust-inventory.helper';
 import { resolveComboRecipes } from '@/modules/products/internal/resolve-combo-recipe.helper';
+import { resolveLineVariants } from '@/modules/products/internal/product-variants.helper';
 import { resolvePackagingValues } from '@/modules/products/internal/resolve-packaging-value.helper';
 import { AssignTurnNumberAction } from '@/modules/app-settings/actions/assign-turn-number.action';
 import { IncrementTicketNumberAction } from '@/modules/ticket-settings/actions/increment-ticket-number.action';
@@ -306,11 +307,16 @@ export class CreateSaleAction {
       true,
       accessible,
     );
-    const lineRows = dto.items.map((item) =>
+    // VARIANTES: variante validada de cada línea (null si no trae, o si el
+    // negocio dueño del stock las tiene apagadas). Sin variantes en el payload
+    // no hace ni una consulta.
+    const variantByLine = await resolveLineVariants(manager, companyId, dto.items);
+    const lineRows = dto.items.map((item, index) =>
       mapItemToLineRow(item, savedSale.id, companyId, {
         packagingId: packagingIdByItem.get(Number(item.item_id)) ?? null,
         packagingValue: packagingValueByItem.get(Number(item.item_id)) ?? null,
         comboRecipe: comboRecipeByItem.get(Number(item.item_id)) ?? null,
+        variantId: variantByLine[index],
       }),
     );
     await manager.insert(SaleInvoiceLine, lineRows);
@@ -533,6 +539,7 @@ function mapItemToLineRow(
     packagingId: string | null;
     packagingValue: number | null;
     comboRecipe: ComboRecipeSnapshot | null;
+    variantId: number | null;
   },
 ) {
   const unitCost = item.cost;
@@ -556,5 +563,6 @@ function mapItemToLineRow(
     margin: item.margin,
     packaging_value: pkg.packagingValue,
     combo_recipe: pkg.comboRecipe,
+    variant_id: pkg.variantId === null ? null : String(pkg.variantId),
   };
 }

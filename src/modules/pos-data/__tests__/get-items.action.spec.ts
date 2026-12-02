@@ -66,6 +66,8 @@ function makeAction(
     transaction: jest.fn((work: (m: typeof txManager) => Promise<unknown>) => work(txManager)),
     txManager,
     manager: {
+      // Flag `enable_product_variants` ausente ⇒ variantes apagadas (default).
+      findOne: jest.fn().mockResolvedValue(null),
       find: jest.fn((_entity: unknown, options: { where: Record<string, unknown> }) => {
         const where = options.where as {
           company_id: string;

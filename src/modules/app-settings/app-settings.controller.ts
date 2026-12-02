@@ -18,6 +18,7 @@ import { GetEnableThirdPartyLoanAction } from './actions/get-enable-third-party-
 import { GetIncludeOrdersInReportsAction } from './actions/get-include-orders-in-reports.action';
 import { GetPosMarginsAction } from './actions/get-pos-margins.action';
 import { GetShowAllBaseProductsInPurchasesAction } from './actions/get-show-all-base-products-in-purchases.action';
+import { GetProductVariantsAction } from './actions/get-product-variants.action';
 import { GetShowDailyQuotaBarAction } from './actions/get-show-daily-quota-bar.action';
 import { GetStrictInventoryAction } from './actions/get-strict-inventory.action';
 import { GetTicketPrintAction } from './actions/get-ticket-print.action';
@@ -29,6 +30,7 @@ import { UpsertEnableThirdPartyLoanAction } from './actions/upsert-enable-third-
 import { UpsertIncludeOrdersInReportsAction } from './actions/upsert-include-orders-in-reports.action';
 import { UpsertPosMarginsAction } from './actions/upsert-pos-margins.action';
 import { UpsertShowAllBaseProductsInPurchasesAction } from './actions/upsert-show-all-base-products-in-purchases.action';
+import { UpsertProductVariantsAction } from './actions/upsert-product-variants.action';
 import { UpsertShowDailyQuotaBarAction } from './actions/upsert-show-daily-quota-bar.action';
 import { UpsertStrictInventoryAction } from './actions/upsert-strict-inventory.action';
 import { UpsertTicketPrintAction } from './actions/upsert-ticket-print.action';
@@ -51,6 +53,7 @@ import {
   ShowDailyQuotaBarConfigDto,
   UpdateShowDailyQuotaBarDto,
 } from './dto/show-daily-quota-bar.dto';
+import { ProductVariantsConfigDto, UpdateProductVariantsDto } from './dto/product-variants.dto';
 import { StrictInventoryConfigDto, UpdateStrictInventoryDto } from './dto/strict-inventory.dto';
 import { TicketPrintConfigDto, UpdateTicketPrintDto } from './dto/ticket-print.dto';
 import { TurnosConfigDto, UpdateTurnosDto } from './dto/turnos.dto';
@@ -96,6 +99,8 @@ export class AppSettingsController {
     private readonly upsertShowAllBaseProductsInPurchasesAction: UpsertShowAllBaseProductsInPurchasesAction,
     private readonly getShowDailyQuotaBarAction: GetShowDailyQuotaBarAction,
     private readonly upsertShowDailyQuotaBarAction: UpsertShowDailyQuotaBarAction,
+    private readonly getProductVariantsAction: GetProductVariantsAction,
+    private readonly upsertProductVariantsAction: UpsertProductVariantsAction,
     private readonly getEnableCreditPaymentAction: GetEnableCreditPaymentAction,
     private readonly upsertEnableCreditPaymentAction: UpsertEnableCreditPaymentAction,
     private readonly getEnableThirdPartyLoanAction: GetEnableThirdPartyLoanAction,
@@ -313,6 +318,45 @@ export class AppSettingsController {
     @CurrentCompany() companyId: number,
   ): Promise<ShowDailyQuotaBarConfigDto> {
     return this.upsertShowDailyQuotaBarAction.execute(dto, companyId);
+  }
+
+  // ----------------------------------------------------------------------
+  // Variantes de producto (colores, tallas...). El GET lo consume TODO usuario
+  // autenticado (POS, inventario): no lleva `canAccessSettings`. Mutarlo sí.
+  // ----------------------------------------------------------------------
+
+  @Get('product-variants')
+  @Roles('owner', 'manager', 'employee')
+  @ApiOperation({
+    summary: 'Flag «variantes de producto»',
+    description:
+      'Devuelve `{ enabled }` desde la key `enable_product_variants`. Apagado (default) las variantes quedan suspendidas: no se muestran, no se piden en el POS y el inventario no las mueve.',
+  })
+  @ApiResponse({ status: HttpStatus.OK, type: ProductVariantsConfigDto })
+  async getProductVariants(@CurrentCompany() companyId: number): Promise<ProductVariantsConfigDto> {
+    return this.getProductVariantsAction.execute(companyId);
+  }
+
+  @Put('product-variants')
+  @HttpCode(HttpStatus.OK)
+  @Roles('owner', 'superadmin', 'employee')
+  @RequirePermission('canAccessSettings')
+  @ApiOperation({
+    summary: 'Set flag «variantes de producto»',
+    description:
+      'Solo un administrador (canAccessSettings) puede activar o desactivar las variantes.',
+  })
+  @ApiBody({ type: UpdateProductVariantsDto })
+  @ApiResponse({ status: HttpStatus.OK, type: ProductVariantsConfigDto })
+  @ApiResponse({
+    status: HttpStatus.FORBIDDEN,
+    description: 'Solo un administrador puede modificar esta configuración',
+  })
+  async upsertProductVariants(
+    @Body() dto: UpdateProductVariantsDto,
+    @CurrentCompany() companyId: number,
+  ): Promise<ProductVariantsConfigDto> {
+    return this.upsertProductVariantsAction.execute(dto, companyId);
   }
 
   // ----------------------------------------------------------------------
