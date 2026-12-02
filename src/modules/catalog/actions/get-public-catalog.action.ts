@@ -54,6 +54,8 @@ export class GetPublicCatalogAction {
         catalog_slug: true,
         catalog_group_by_category: true,
         catalog_cover_image: true,
+        catalog_whatsapp_enabled: true,
+        catalog_whatsapp_number: true,
       },
     });
     if (!company) {
@@ -129,6 +131,9 @@ export class GetPublicCatalogAction {
         slug: company.catalog_slug ?? slug,
         group_by_category: company.catalog_group_by_category ?? false,
         cover_image_url: coverImageUrl,
+        // Solo se publica el número si el dueño encendió el botón.
+        whatsapp_number:
+          company.catalog_whatsapp_enabled === true ? (company.catalog_whatsapp_number ?? null) : null,
       },
       products,
       count: products.length,

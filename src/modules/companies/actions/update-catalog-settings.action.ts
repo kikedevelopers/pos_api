@@ -2,6 +2,10 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { DataSource, Not } from 'typeorm';
 
 import { slugRejectionMessage, validateSlug } from '@/modules/catalog/internal/catalog-slug';
+import {
+  validateWhatsappNumber,
+  WHATSAPP_NUMBER_REJECTION,
+} from '@/modules/catalog/internal/catalog-whatsapp';
 
 import type { UpdateCatalogSettingsDto } from '../dto/update-catalog-settings.dto';
 import { Company } from '../entities/company.entity';
@@ -17,6 +21,9 @@ import { Company } from '../entities/company.entity';
  *   - Borrar el slug (`null`/'') solo se permite si el catálogo queda apagado.
  *   - Habilitar el catálogo exige tener slug (el del DTO o el ya guardado) → si
  *     no, 400.
+ *   - Botón de WhatsApp: el número se NORMALIZA (`validateWhatsappNumber`);
+ *     uno inválido → 400. Habilitar el botón exige número (el del DTO o el ya
+ *     guardado), y no se puede borrar el número con el botón encendido → 400.
  *
  * Toda mutación en transacción (§8.8), aunque sea un paso.
  */
@@ -73,10 +80,31 @@ export class UpdateCatalogSettingsAction {
         updatePayload.catalog_group_by_category = dto.catalog_group_by_category;
       }
 
+      // 2c. Botón de WhatsApp: número normalizado + gate.
+      let next_whatsapp_number = company.catalog_whatsapp_number ?? null;
+      if (dto.catalog_whatsapp_number !== undefined) {
+        const result = validateWhatsappNumber(dto.catalog_whatsapp_number);
+        if (!result.ok) {
+          throw new BadRequestException(WHATSAPP_NUMBER_REJECTION);
+        }
+        next_whatsapp_number = result.number;
+        updatePayload.catalog_whatsapp_number = result.number;
+      }
+      const next_whatsapp_enabled =
+        dto.catalog_whatsapp_enabled ?? company.catalog_whatsapp_enabled ?? false;
+      if (dto.catalog_whatsapp_enabled !== undefined) {
+        updatePayload.catalog_whatsapp_enabled = dto.catalog_whatsapp_enabled;
+      }
+
       // 3. Invariantes cruzadas.
       if (nextEnabled && !nextSlug) {
         throw new BadRequestException(
           'Define primero el nombre del catálogo antes de habilitarlo.',
+        );
+      }
+      if (next_whatsapp_enabled && !next_whatsapp_number) {
+        throw new BadRequestException(
+          'Escribe el número de WhatsApp antes de habilitar el botón.',
         );
       }
 

@@ -16,6 +16,7 @@ import { ClearTenantInventoryAction } from './actions/clear-tenant-inventory.act
 import { CreateTenantAction } from './actions/create-tenant.action';
 import { ProductImagesModule } from '@/modules/product-images/product-images.module';
 
+import { TenantPurgeService } from './tenant-purge/tenant-purge.service';
 import { DeleteTenantAction } from './actions/delete-tenant.action';
 import { ExportTenantAction } from './actions/export-tenant.action';
 import { ExportTenantCustomersAction } from './actions/export-tenant-customers.action';
@@ -90,6 +91,7 @@ import { SuperadminAiController } from './superadmin-ai.controller';
     UpdateAiAccessAction,
     UpdatePosModeAction,
     DeleteTenantAction,
+    TenantPurgeService,
     CreateTenantAction,
     UpdateTenantOwnerAction,
     ResetTenantOwnerPasswordAction,

@@ -51,6 +51,8 @@ describe('UpdateCatalogSettingsAction', () => {
       catalog_slug: null,
       catalog_enabled: false,
       catalog_group_by_category: false,
+      catalog_whatsapp_enabled: false,
+      catalog_whatsapp_number: null,
     } as Company;
     takenSlug = null;
     updateThrows = null;
@@ -124,6 +126,92 @@ describe('UpdateCatalogSettingsAction', () => {
     company.catalog_group_by_category = true;
     const result = await run({ catalog_group_by_category: false });
     expect(result.catalog_group_by_category).toBe(false);
+  });
+
+  describe('botón de WhatsApp', () => {
+    it('habilita el botón con un número nuevo y lo normaliza a formato internacional', async () => {
+      const result = await run({
+        catalog_whatsapp_enabled: true,
+        catalog_whatsapp_number: '300 123 4567',
+      });
+      expect(lastPatch).toEqual({
+        catalog_whatsapp_enabled: true,
+        catalog_whatsapp_number: '573001234567',
+      });
+      expect(result.catalog_whatsapp_enabled).toBe(true);
+      expect(result.catalog_whatsapp_number).toBe('573001234567');
+    });
+
+    it('respeta un número internacional que ya trae indicativo', async () => {
+      await run({ catalog_whatsapp_number: '+58 412 1234567' });
+      expect(lastPatch).toEqual({ catalog_whatsapp_number: '584121234567' });
+    });
+
+    it('permite habilitar usando el número ya guardado', async () => {
+      company.catalog_whatsapp_number = '573001234567';
+      await expect(run({ catalog_whatsapp_enabled: true })).resolves.toMatchObject({
+        catalog_whatsapp_enabled: true,
+      });
+    });
+
+    it('rechaza habilitar el botón sin número (ni nuevo ni guardado)', async () => {
+      await expect(run({ catalog_whatsapp_enabled: true })).rejects.toThrow(
+        /número de WhatsApp antes de habilitar/,
+      );
+      expect(lastPatch).toBeNull();
+    });
+
+    it('rechaza habilitar con el número vacío en el mismo envío', async () => {
+      await expect(
+        run({ catalog_whatsapp_enabled: true, catalog_whatsapp_number: '  ' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('rechaza un número inválido aunque el botón quede apagado', async () => {
+      await expect(run({ catalog_whatsapp_number: '12345' })).rejects.toThrow(
+        /no es válido/,
+      );
+      expect(lastPatch).toBeNull();
+    });
+
+    it('NO deja borrar el número si el botón sigue habilitado', async () => {
+      company.catalog_whatsapp_enabled = true;
+      company.catalog_whatsapp_number = '573001234567';
+      await expect(run({ catalog_whatsapp_number: '' })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it('borra el número (null) cuando el botón queda apagado', async () => {
+      company.catalog_whatsapp_enabled = true;
+      company.catalog_whatsapp_number = '573001234567';
+      const result = await run({ catalog_whatsapp_enabled: false, catalog_whatsapp_number: null });
+      expect(lastPatch).toEqual({ catalog_whatsapp_enabled: false, catalog_whatsapp_number: null });
+      expect(result.catalog_whatsapp_number).toBeNull();
+    });
+
+    it('apagar el botón conserva el número guardado', async () => {
+      company.catalog_whatsapp_enabled = true;
+      company.catalog_whatsapp_number = '573001234567';
+      const result = await run({ catalog_whatsapp_enabled: false });
+      expect(lastPatch).toEqual({ catalog_whatsapp_enabled: false });
+      expect(result.catalog_whatsapp_number).toBe('573001234567');
+    });
+
+    it('no toca los campos de WhatsApp cuando el DTO no los trae', async () => {
+      await run({ catalog_group_by_category: true });
+      expect(lastPatch).not.toHaveProperty('catalog_whatsapp_enabled');
+      expect(lastPatch).not.toHaveProperty('catalog_whatsapp_number');
+    });
+
+    it('el botón no depende del slug del catálogo', async () => {
+      const result = await run({
+        catalog_whatsapp_enabled: true,
+        catalog_whatsapp_number: '3001234567',
+      });
+      expect(result.catalog_slug).toBeNull();
+      expect(result.catalog_whatsapp_enabled).toBe(true);
+    });
   });
 
   it('una company inexistente ⇒ NotFound', async () => {

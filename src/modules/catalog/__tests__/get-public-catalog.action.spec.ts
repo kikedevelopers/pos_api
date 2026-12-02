@@ -104,6 +104,7 @@ describe('GetPublicCatalogAction', () => {
       slug: 'esenciaygrano',
       group_by_category: false,
       cover_image_url: null,
+      whatsapp_number: null,
     });
     expect(result.count).toBe(1);
     const product = result.products[0];
@@ -152,6 +153,41 @@ describe('GetPublicCatalogAction', () => {
     build();
     const result = await action.execute('esenciaygrano');
     expect(result.business.group_by_category).toBe(true);
+  });
+
+  it('expone el número de WhatsApp cuando el botón está habilitado', async () => {
+    foundCompany = {
+      ...foundCompany,
+      catalog_whatsapp_enabled: true,
+      catalog_whatsapp_number: '573001234567',
+    };
+    build();
+    const result = await action.execute('esenciaygrano');
+    expect(result.business.whatsapp_number).toBe('573001234567');
+  });
+
+  it('NO expone el número si el botón de WhatsApp está apagado', async () => {
+    foundCompany = {
+      ...foundCompany,
+      catalog_whatsapp_enabled: false,
+      catalog_whatsapp_number: '573001234567',
+    };
+    build();
+    const result = await action.execute('esenciaygrano');
+    expect(result.business.whatsapp_number).toBeNull();
+  });
+
+  it('whatsapp_number es null si el botón está encendido sin número (defensivo)', async () => {
+    foundCompany = { ...foundCompany, catalog_whatsapp_enabled: true, catalog_whatsapp_number: null };
+    build();
+    const result = await action.execute('esenciaygrano');
+    expect(result.business.whatsapp_number).toBeNull();
+  });
+
+  it('selecciona los campos del botón de WhatsApp de la company', async () => {
+    await action.execute('esenciaygrano');
+    const select = (findOneSpy.mock.calls[0][1] as { select: Record<string, unknown> }).select;
+    expect(select).toMatchObject({ catalog_whatsapp_enabled: true, catalog_whatsapp_number: true });
   });
 
   it('un producto sin imagen deja image_url en null', async () => {
