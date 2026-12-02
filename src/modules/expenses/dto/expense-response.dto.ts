@@ -84,16 +84,25 @@ export class ListExpensesResponseDto {
   @ApiProperty({ type: [ExpenseResponseDto] })
   expenses!: ExpenseResponseDto[];
 
-  @ApiProperty({ example: 42, description: 'Total de rows devueltos en esta página.' })
+  @ApiProperty({
+    example: 42,
+    description: 'Total de gastos que cumplen el filtro (no solo la página).',
+  })
   total!: number;
 
-  @ApiProperty({ example: 1234.56, description: 'Suma de amounts de gastos NO archivados.' })
+  @ApiProperty({
+    example: 1234.56,
+    description: 'Suma de amounts de gastos NO archivados de TODO el filtro (no solo la página).',
+  })
   totalAmount!: number;
 
-  @ApiProperty({ example: 40, description: 'Cantidad de gastos con is_archived=false.' })
+  @ApiProperty({
+    example: 40,
+    description: 'Cantidad de gastos con is_archived=false de TODO el filtro (no solo la página).',
+  })
   activeCount!: number;
 
-  @ApiProperty({ example: 50 })
+  @ApiProperty({ example: 50, description: 'Tamaño de página aplicado; sin paginar = total.' })
   limit!: number;
 
   @ApiProperty({ example: 0 })

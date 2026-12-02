@@ -73,7 +73,11 @@ export class ListExpensesQueryDto {
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value : String(value)))
   includeArchived?: string;
 
-  @ApiPropertyOptional({ example: 50, description: 'Tamaño de página (1..200). Default 50.' })
+  @ApiPropertyOptional({
+    example: 50,
+    description:
+      'Tamaño de página (1..200). Opcional: si se omite NO se pagina y se devuelven todos los gastos del filtro.',
+  })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
