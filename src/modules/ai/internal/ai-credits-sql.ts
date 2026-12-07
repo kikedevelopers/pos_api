@@ -56,3 +56,11 @@ export const INSERT_USAGE_EVENT_SQL = `
      thoughts_tokens, cached_tokens, total_tokens, rounds)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `;
+
+/** Igual que `INSERT_USAGE_EVENT_SQL` más la latencia de la respuesta ($11, ms). */
+export const INSERT_USAGE_EVENT_WITH_LATENCY_SQL = `
+  INSERT INTO ai_usage_events
+    (company_id, user_id, kind, model, prompt_tokens, output_tokens,
+     thoughts_tokens, cached_tokens, total_tokens, rounds, latency_ms)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+`;

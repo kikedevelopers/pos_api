@@ -142,6 +142,14 @@ export class SalesAgentOrderEntity {
   @Column({ type: 'timestamptz', nullable: true })
   customer_request_at!: Date | null;
 
+  /** Cuándo se atendió la solicitud (si llega otra después, vuelve a "Cambios"). */
+  @Column({ type: 'timestamptz', nullable: true })
+  customer_request_resolved_at!: Date | null;
+
+  /** Quién la atendió; `null` = automático (se editó o cobró el ticket). */
+  @Column({ type: 'bigint', nullable: true })
+  customer_request_resolved_by_user_id!: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;
 

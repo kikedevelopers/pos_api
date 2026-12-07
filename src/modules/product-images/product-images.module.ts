@@ -44,6 +44,6 @@ import { ProductImagesService } from './product-images.service';
     CopyProductImageAction,
     PurgeExpiredProductImagesAction,
   ],
-  exports: [ProductImagesService, ProductImageUrlCache],
+  exports: [ProductImagesService, ProductImageUrlCache, ProductImageStorageService],
 })
 export class ProductImagesModule {}

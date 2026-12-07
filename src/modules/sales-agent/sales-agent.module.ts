@@ -23,8 +23,16 @@ import { AppAlert } from '@/modules/app-alerts/entities/app-alert.entity';
 import { SalesBotConversationEntity } from './entities/sales-bot-conversation.entity';
 import { SalesBotSettingsEntity } from './entities/sales-bot-settings.entity';
 import { SalesBotTakeoverEntity } from './entities/sales-bot-takeover.entity';
+import { SalesBotMessageEntity } from './entities/sales-bot-message.entity';
+import { AgentChatLogService } from './agent-chat-log.service';
+import { ProductPhotoReader } from './product-photo-reader.service';
+import { ProductImagesModule } from '@/modules/product-images/product-images.module';
+import { ChatReplyCoalescer } from './internal/chat-reply-coalescer';
+import { AgentChatsController } from './agent-chats.controller';
+import { AgentChatsService } from './agent-chats.service';
 import { SalesAgentOrdersController } from './sales-agent-orders.controller';
 import { SalesAgentOrdersService } from './sales-agent-orders.service';
+import { AgentOrderSaleWatcher } from './agent-order-sale.watcher';
 import { SellerCartService } from './seller-cart.service';
 import { ConversationGuardService } from './conversation-guard.service';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
@@ -61,6 +69,7 @@ import { SalesAgentService } from './seller-agent.service';
       SalesBotSettingsEntity,
       SalesBotTakeoverEntity,
       SalesBotConversationEntity,
+      SalesBotMessageEntity,
       SalesAgentOrderEntity,
       SalesAgentFollowUpEntity,
       AppAlert,
@@ -70,11 +79,13 @@ import { SalesAgentService } from './seller-agent.service';
     PushNotificationsModule,
     CatalogKnowledgeModule,
     SalesAgentAccessModule,
+    ProductImagesModule,
   ],
   controllers: [
     SalesBotController,
     SalesAgentAccessController,
     SalesAgentOrdersController,
+    AgentChatsController,
     FollowUpController,
     WhatsappWebhookController,
     WhatsappWebRelayController,
@@ -89,6 +100,13 @@ import { SalesAgentService } from './seller-agent.service';
     SellerCartService,
     ConversationGuardService,
     SalesAgentOrdersService,
+    // Cobrar/editar/anular en el POS mueve el pedido en el tablero (tiempo real).
+    AgentOrderSaleWatcher,
+    AgentChatLogService,
+    ProductPhotoReader,
+    // Responder ráfagas de mensajes de un chat con UNA sola respuesta.
+    { provide: ChatReplyCoalescer, useFactory: () => new ChatReplyCoalescer() },
+    AgentChatsService,
     FollowUpService,
     TelegramBotManager,
     WhatsappHandlerService,

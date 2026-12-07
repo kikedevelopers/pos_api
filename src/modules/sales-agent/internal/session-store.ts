@@ -33,6 +33,12 @@ export const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 
 @Injectable()
 export class SellerSessionStore {
+  /**
+   * Escrituras de un mismo chat en fila: dos mensajes simultáneos (webhooks de
+   * WhatsApp Cloud) no se pisan los turnos (leer-modificar-guardar).
+   */
+  private readonly locks = new Map<string, Promise<unknown>>();
+
   constructor(
     @InjectRepository(SalesBotConversationEntity)
     private readonly repo: Repository<SalesBotConversationEntity>,
@@ -50,7 +56,11 @@ export class SellerSessionStore {
   }
 
   /** Agrega un turno y devuelve el historial ya recortado. */
-  async append(key: SessionKey, turn: ChatTurn): Promise<ChatTurn[]> {
+  append(key: SessionKey, turn: ChatTurn): Promise<ChatTurn[]> {
+    return this.serialized(key, () => this.appendNow(key, turn));
+  }
+
+  private async appendNow(key: SessionKey, turn: ChatTurn): Promise<ChatTurn[]> {
     const row = await this.findOrCreate(key);
     if (isExpired(row)) {
       clearConversation(row);
@@ -67,7 +77,11 @@ export class SellerSessionStore {
    * olvida (empieza de cero) pero respeta el día: no se saluda dos veces el
    * mismo día.
    */
-  async markDay(key: SessionKey, day: string): Promise<boolean> {
+  markDay(key: SessionKey, day: string): Promise<boolean> {
+    return this.serialized(key, () => this.markDayNow(key, day));
+  }
+
+  private async markDayNow(key: SessionKey, day: string): Promise<boolean> {
     const row = await this.findOrCreate(key);
     if (isExpired(row)) {
       clearConversation(row);
@@ -85,7 +99,11 @@ export class SellerSessionStore {
    * firma en la conversación y `false` si ya se había cerrado (doble cierre del
    * modelo) — el canal usa esto para no avisarle dos veces al dueño.
    */
-  async rememberOrder(key: SessionKey, signature: string): Promise<boolean> {
+  rememberOrder(key: SessionKey, signature: string): Promise<boolean> {
+    return this.serialized(key, () => this.rememberOrderNow(key, signature));
+  }
+
+  private async rememberOrderNow(key: SessionKey, signature: string): Promise<boolean> {
     const row = await this.findOrCreate(key);
     if (row.order_signatures.includes(signature)) {
       return false;
@@ -95,21 +113,42 @@ export class SellerSessionStore {
     return true;
   }
 
-  /** Olvida la conversación (p. ej. el cliente escribió /reiniciar). */
   /**
-   * Olvida la conversación. Si está EN SILENCIO por mensajes fuera de tema, se
-   * conserva ese estado: reiniciar no es una forma de saltarse el filtro.
+   * Olvida la conversación (p. ej. el cliente escribió /reiniciar). La fila NO
+   * se borra: guarda el historial de Agente → Chats (los mensajes cuelgan de
+   * ella). Si está EN SILENCIO por mensajes fuera de tema, se conserva ese
+   * estado: reiniciar no es una forma de saltarse el filtro.
    */
   async reset(key: SessionKey): Promise<void> {
     const row = await this.find(key);
-    if (row?.muted_at) {
-      await this.repo.update(
-        { id: row.id },
-        { turns: [], cart: null, order_signatures: [], last_day: null },
-      );
+    if (!row) {
       return;
     }
-    await this.repo.delete(where(key));
+    await this.repo.update(
+      { id: row.id },
+      {
+        turns: [],
+        cart: null,
+        order_signatures: [],
+        last_day: null,
+        ...(row.muted_at ? {} : { off_topic_strikes: 0 }),
+      },
+    );
+  }
+
+  /** Corre `task` después de las escrituras pendientes de ese chat. */
+  private serialized<T>(key: SessionKey, task: () => Promise<T>): Promise<T> {
+    const id = `${key.companyId}:${key.channel}:${key.chatId}`;
+    const previous = this.locks.get(id) ?? Promise.resolve();
+    const next = previous.then(task, task);
+    const tail = next.catch(() => undefined);
+    this.locks.set(id, tail);
+    void tail.then(() => {
+      if (this.locks.get(id) === tail) {
+        this.locks.delete(id);
+      }
+    });
+    return next;
   }
 
   private find(key: SessionKey): Promise<SalesBotConversationEntity | null> {

@@ -30,6 +30,7 @@ import {
 import { timeOfDayFromHour } from './internal/greeting';
 import { SELLER_ASSISTANT_NAME } from './internal/seller-prompt';
 import { SELLABLE_SQL } from './internal/sellable-sql';
+import { AgentChatLogService } from './agent-chat-log.service';
 import { SellerSessionStore, type SessionKey } from './internal/session-store';
 import { SalesBotConfigService } from './sales-bot-config.service';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
@@ -146,6 +147,7 @@ export class FollowUpService {
     private readonly sessions: SellerSessionStore,
     @InjectRepository(SalesAgentFollowUpEntity)
     private readonly repo: Repository<SalesAgentFollowUpEntity>,
+    private readonly chatLog: AgentChatLogService,
   ) {}
 
   private get config(): SalesBotConfig {
@@ -201,7 +203,9 @@ export class FollowUpService {
     const timeOfDay = timeOfDayFromHour(nowBogota().hour());
     const lastDate = sales[0]?.date ?? null;
     const daysSinceLastPurchase =
-      lastDate === null ? null : Math.max(0, nowBogota().startOf('day').diff(dayjs.tz(lastDate, 'America/Bogota'), 'day'));
+      lastDate === null
+        ? null
+        : Math.max(0, nowBogota().startOf('day').diff(dayjs.tz(lastDate, 'America/Bogota'), 'day'));
 
     const allowed = {
       purchased: new Set(purchased.map((item) => item.id)),
@@ -238,10 +242,10 @@ export class FollowUpService {
       // Dos intentos: si el primero se sale del contexto, el segundo recibe la
       // razón exacta para corregirse.
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const result = await this.gemini.streamRound(
-          this.buildRequest(prompt, correction),
-          { model, onText: () => undefined },
-        );
+        const result = await this.gemini.streamRound(this.buildRequest(prompt, correction), {
+          model,
+          onText: () => undefined,
+        });
         usage = addUsage(usage, result.usage);
         rounds += 1;
         if (result.error) {
@@ -334,6 +338,17 @@ export class FollowUpService {
         context_attached_at: null,
       }),
     );
+    // El seguimiento también es parte del chat: se ve en Agente → Chats.
+    await this.chatLog.record({
+      companyId,
+      channel: 'whatsapp-web',
+      chatId,
+      author: 'human',
+      authorUserId: user.user_id,
+      authorName: sentBy || null,
+      text: message,
+      customerPhone: phone,
+    });
     return {
       id: Number(saved.id),
       customer_id: Number(saved.customer_id),
@@ -383,13 +398,18 @@ export class FollowUpService {
       );
       return true;
     } catch (error) {
-      this.logger.warn({ err: error, companyId: key.companyId }, 'No se pudo adjuntar el seguimiento.');
+      this.logger.warn(
+        { err: error, companyId: key.companyId },
+        'No se pudo adjuntar el seguimiento.',
+      );
       return false;
     }
   }
 
   /** Último seguimiento enviado a cada cliente (para la tabla del informe). */
-  async lastByCustomer(companyId: number): Promise<Array<{ customer_id: number; created_at: string }>> {
+  async lastByCustomer(
+    companyId: number,
+  ): Promise<Array<{ customer_id: number; created_at: string }>> {
     const rows = await this.dataSource.query<Array<{ customer_id: string; created_at: Date }>>(
       `SELECT customer_id, MAX(created_at) AS created_at
          FROM sales_agent_follow_ups

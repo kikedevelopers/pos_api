@@ -25,15 +25,31 @@ export interface ClosedOrder {
   chat_display_name?: string;
 }
 
+/** Foto de un producto que el agente decidió enviar con su respuesta. */
+export interface ProductPhoto {
+  product_id: number;
+  /** Ruta del archivo en el almacenamiento de imágenes (no es una URL). */
+  path: string;
+  /** Nombre del producto (pie de la foto cuando va sin el texto). */
+  name: string;
+}
+
 /** Resultado de atender un mensaje: respuesta al cliente + pedidos cerrados. */
 export interface SellerReply {
   reply: string;
   orders: ClosedOrder[];
   /** Avisos para el negocio (el cliente canceló, pide un cambio de un pedido tomado...). */
   notices?: string[];
+  /** Fotos de productos a enviar con la respuesta (máx. 3). */
+  images?: ProductPhoto[];
   /**
    * La conversación está EN SILENCIO por mensajes fuera de tema y este tampoco
    * era del negocio: el canal NO responde nada.
    */
   silent?: boolean;
+  /**
+   * El cliente escribió de nuevo mientras se generaba: esta respuesta NO se
+   * envía; el canal la rehace con todos los mensajes.
+   */
+  aborted?: boolean;
 }

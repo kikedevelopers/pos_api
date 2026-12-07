@@ -15,6 +15,19 @@ describe('buildSellerSystemPrompt', () => {
     expect(prompt).toContain('NUNCA prometas volver');
   });
 
+  it('fotos: show_product_photo antes de responder, solo con has_photo, sin anunciarla', () => {
+    const prompt = buildSellerSystemPrompt(base);
+    expect(prompt).toContain('# Fotos de productos');
+    expect(prompt).toContain('llama show_product_photo');
+    expect(prompt).toContain('No digas "te envío la foto"');
+  });
+
+  it('varios mensajes seguidos: se leen como uno y se responde a todo en una sola respuesta', () => {
+    const prompt = buildSellerSystemPrompt(base);
+    expect(prompt).toContain('# Varios mensajes seguidos');
+    expect(prompt).toContain('responde a TODO en una');
+  });
+
   it('mensajes que no son para el negocio: flag_off_topic, sin debatir; preguntar de buena fe no cuenta', () => {
     const prompt = buildSellerSystemPrompt(base);
     expect(prompt).toContain('# Mensajes que no son para el negocio');

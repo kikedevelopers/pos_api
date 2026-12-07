@@ -10,6 +10,9 @@ import {
   MAX_AUDIO_BASE64_LENGTH,
   ROUNDS_EXHAUSTED_REPLY,
   SalesAgentService,
+  trailingUserText,
+  SELLER_REPLY_BUDGET_MS,
+  SELLER_ROUND_TIMEOUT_MS,
 } from '../seller-agent.service';
 import type { SalesBotSettingsService } from '../sales-bot-settings.service';
 import type { SellerCartService } from '../seller-cart.service';
@@ -588,6 +591,7 @@ describe('SalesAgentService — consumo de IA (suma a la cuenta)', () => {
       model: 'gemini-flash-latest',
       usage: expect.objectContaining({ total_tokens: 150, output_tokens: 20 }),
       rounds: 2,
+      latencyMs: expect.any(Number),
     });
   });
 
@@ -736,5 +740,232 @@ describe('SalesAgentService · nunca deja al cliente esperando', () => {
 
     expect(result.reply).toBe(ROUNDS_EXHAUSTED_REPLY);
     expect(result.reply).not.toMatch(/momento|ya te confirmo/i);
+  });
+});
+
+describe('trailingUserText (ráfagas)', () => {
+  it('une todos los mensajes seguidos del cliente desde la última respuesta', () => {
+    const turns: ChatTurn[] = [
+      { role: 'user', content: 'viejo' },
+      { role: 'assistant', content: 'hola' },
+      { role: 'user', content: 'Tienes flor de jamaica y' },
+      { role: 'user', content: '  ' },
+      { role: 'user', content: 'Arandanos??' },
+      { role: 'user', content: '???' },
+    ];
+    expect(trailingUserText(turns)).toBe('Tienes flor de jamaica y\nArandanos??\n???');
+  });
+
+  it('si lo último es del agente, no hay nada pendiente; vacío → ""', () => {
+    expect(
+      trailingUserText([
+        { role: 'user', content: 'a' },
+        { role: 'assistant', content: 'b' },
+      ]),
+    ).toBe('');
+    expect(trailingUserText([])).toBe('');
+  });
+});
+
+describe('SalesAgentService — fotos de productos', () => {
+  const photoCall = (id: number) => ({ name: 'show_product_photo', args: { product_id: id } });
+  const photo = (id: number) => ({ product_id: id, path: `p/${id}.webp`, name: `P${id}` });
+
+  it('las fotos que adjunta la herramienta salen en la respuesta', async () => {
+    const { service, streamRound, execute } = makeService();
+    const call = photoCall(55);
+    streamRound
+      .mockResolvedValueOnce(round({ parts: [{ functionCall: call }], functionCalls: [call] }))
+      .mockResolvedValueOnce(round({ text: 'Sí, la flor de jamaica está a $8.000 la libra' }));
+    execute.mockResolvedValue({ image: photo(55), response: { status: 'attached' } });
+
+    const sentToday = jest.fn().mockResolvedValue(new Set<number>());
+    const reply = await service.handleMessage(CONTEXT, [{ role: 'user', content: 'jamaica?' }], {
+      photosSentToday: sentToday,
+    });
+    expect(reply.images).toEqual([photo(55)]);
+    expect(reply.reply).toContain('jamaica');
+    // La herramienta recibe el estado de fotos de esta respuesta.
+    const toolContext = execute.mock.calls[0][1] as {
+      photos?: { picked: unknown[]; sentToday: () => unknown };
+    };
+    expect(toolContext.photos?.picked).toEqual([photo(55)]);
+    // "ya enviadas hoy" se consulta una sola vez por respuesta.
+    await toolContext.photos?.sentToday();
+    await toolContext.photos?.sentToday();
+    expect(sentToday).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin respuesta de fotos del canal, la herramienta no recibe estado y no hay images', async () => {
+    const { service, streamRound, execute } = makeService();
+    const call = photoCall(55);
+    streamRound
+      .mockResolvedValueOnce(round({ parts: [{ functionCall: call }], functionCalls: [call] }))
+      .mockResolvedValueOnce(round({ text: 'ok' }));
+    execute.mockResolvedValue({ response: { status: 'unavailable' } });
+    const reply = await service.handleMessage(CONTEXT, [{ role: 'user', content: 'jamaica?' }]);
+    expect(reply.images).toBeUndefined();
+    expect(execute.mock.calls[0][1]).not.toHaveProperty('photos');
+  });
+});
+
+describe('SalesAgentService — cancelación y tiempos', () => {
+  const turns: ChatTurn[] = [{ role: 'user', content: 'tienes arroz?' }];
+
+  it('pasa una señal a cada ronda de la IA', async () => {
+    const { service, streamRound } = makeService();
+    streamRound.mockResolvedValueOnce(round({ text: 'Sí' }));
+    await service.handleMessage(CONTEXT, turns, { signal: new AbortController().signal });
+    const options = streamRound.mock.calls[0][1] as { signal?: AbortSignal };
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    expect(options.signal?.aborted).toBe(false);
+  });
+
+  it('si se aborta mientras la IA piensa, devuelve aborted y no ejecuta herramientas', async () => {
+    const { service, streamRound, execute } = makeService();
+    const controller = new AbortController();
+    streamRound.mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve(
+        round({ functionCalls: [{ name: 'search_products', args: { query: 'arroz' } }] }),
+      );
+    });
+    const result = await service.handleMessage(CONTEXT, turns, { signal: controller.signal });
+    expect(result).toEqual({ reply: '', orders: [], aborted: true });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('una señal ya abortada no llama a la IA', async () => {
+    const { service, streamRound } = makeService();
+    const controller = new AbortController();
+    controller.abort();
+    const result = await service.handleMessage(CONTEXT, turns, { signal: controller.signal });
+    expect(result.aborted).toBe(true);
+    expect(streamRound).not.toHaveBeenCalled();
+  });
+
+  it('aborto entre herramientas: no sigue con la siguiente', async () => {
+    const { service, streamRound, execute } = makeService();
+    const controller = new AbortController();
+    streamRound.mockResolvedValueOnce(
+      round({
+        functionCalls: [
+          { name: 'search_products', args: { query: 'arroz' } },
+          { name: 'search_products', args: { query: 'frijol' } },
+        ],
+      }),
+    );
+    execute.mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve({ response: { families: [] } });
+    });
+    const result = await service.handleMessage(CONTEXT, turns, { signal: controller.signal });
+    expect(result.aborted).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('avisa onCommit ANTES de cerrar un pedido y ya no se aborta por eso', async () => {
+    const { service, streamRound, execute } = makeService();
+    const controller = new AbortController();
+    const order: string[] = [];
+    const onCommit = jest.fn(() => {
+      order.push('commit');
+      controller.abort();
+    });
+    streamRound
+      .mockResolvedValueOnce(round({ functionCalls: [{ name: 'close_order', args: {} }] }))
+      .mockResolvedValueOnce(round({ text: 'Listo, pedido anotado' }));
+    execute.mockImplementationOnce(() => {
+      order.push('close_order');
+      return Promise.resolve({ response: { ok: true } });
+    });
+    const result = await service.handleMessage(CONTEXT, turns, {
+      signal: controller.signal,
+      onCommit,
+    });
+    expect(order).toEqual(['commit', 'close_order']);
+    // Abortado DESPUÉS del commit: la ronda siguiente detecta el aborto.
+    expect(result.aborted).toBe(true);
+  });
+
+  it.each(['modify_last_order', 'cancel_last_order'])('%s también compromete', async (name) => {
+    const { service, streamRound, execute } = makeService();
+    const onCommit = jest.fn();
+    streamRound
+      .mockResolvedValueOnce(round({ functionCalls: [{ name, args: {} }] }))
+      .mockResolvedValueOnce(round({ text: 'Hecho' }));
+    execute.mockResolvedValue({ response: { ok: true } });
+    await service.handleMessage(CONTEXT, turns, { onCommit });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('buscar productos NO compromete', async () => {
+    const { service, streamRound, execute } = makeService();
+    const onCommit = jest.fn();
+    streamRound
+      .mockResolvedValueOnce(
+        round({ functionCalls: [{ name: 'search_products', args: { query: 'x' } }] }),
+      )
+      .mockResolvedValueOnce(round({ text: 'ok' }));
+    execute.mockResolvedValue({ response: { families: [] } });
+    await service.handleMessage(CONTEXT, turns, { onCommit });
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('una ronda que se cuelga se corta y se reintenta UNA vez', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const { service, streamRound } = makeService();
+      streamRound
+        .mockImplementationOnce(
+          (_body: unknown, options: { signal: AbortSignal }) =>
+            new Promise((resolve) =>
+              options.signal.addEventListener('abort', () => resolve(round({ text: '' }))),
+            ),
+        )
+        .mockResolvedValueOnce(round({ text: 'Sí, tengo arroz' }));
+      const pending = service.handleMessage(CONTEXT, turns);
+      await jest.advanceTimersByTimeAsync(SELLER_ROUND_TIMEOUT_MS + 600);
+      const result = await pending;
+      expect(streamRound).toHaveBeenCalledTimes(2);
+      expect(result.reply).toBe('Sí, tengo arroz');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('si la IA no responde en el presupuesto, sale el mensaje cordial (nunca espera de más)', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const { service, streamRound } = makeService();
+      streamRound.mockImplementation(
+        (_body: unknown, options: { signal: AbortSignal }) =>
+          new Promise((resolve) =>
+            options.signal.addEventListener('abort', () => resolve(round({ text: '' }))),
+          ),
+      );
+      const pending = service.handleMessage(CONTEXT, turns);
+      await jest.advanceTimersByTimeAsync(SELLER_REPLY_BUDGET_MS + 1_000);
+      const result = await pending;
+      expect(result.aborted).toBeUndefined();
+      expect(result.reply).toMatch(/intenta de nuevo/);
+      expect(streamRound.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('SalesAgentService.warmUp', () => {
+  it('precarga datos del negocio y ajustes', async () => {
+    const { service, getSettings } = makeService();
+    await service.warmUp(7);
+    expect(getSettings).toHaveBeenCalledWith(7);
+  });
+
+  it('nunca lanza aunque falle la precarga', async () => {
+    const { service, getSettings } = makeService();
+    getSettings.mockRejectedValueOnce(new Error('db caída'));
+    await expect(service.warmUp(7)).resolves.toBeUndefined();
   });
 });

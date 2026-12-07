@@ -95,7 +95,10 @@ export const naturalProductName = (raw: string): string => {
   const trimmed = raw.trim().replace(/\s+/g, ' ');
   const cleaned = trimmed
     .replace(/\s+(?:(?:cj|caja|paq|paquete|bolsa|bto|bulto)\s+)?x(?=\s|\d)[\s\S]*$/i, '')
-    .replace(/\s+(?:x\s+)?\d+(?:[.,]\d+)?\s*(?:g|gr|grs|gramos?|kg?|kilos?|lb|libras?|ml|lt?)\.?$/i, '')
+    .replace(
+      /\s+(?:x\s+)?\d+(?:[.,]\d+)?\s*(?:g|gr|grs|gramos?|kg?|kilos?|lb|libras?|ml|lt?)\.?$/i,
+      '',
+    )
     .replace(/\s+(?:paq|paquete|und|unid|unidad|bto|bolsa)\.?$/i, '')
     .trim();
   const base = cleaned || trimmed;
@@ -377,7 +380,10 @@ export const parseFollowUpDraft = (
     };
   }
 
-  return { ok: true, draft: { message, recalled_product_ids: recalled, suggested_product_ids: suggested } };
+  return {
+    ok: true,
+    draft: { message, recalled_product_ids: recalled, suggested_product_ids: suggested },
+  };
 };
 
 /**

@@ -102,7 +102,9 @@ describe('buildFollowUpPrompt', () => {
   });
 
   it('pide un mensaje distinto a los borradores descartados', () => {
-    const prompt = buildFollowUpPrompt(baseInput({ previousDrafts: ['Hola Julio, borrador 1', '  '] }));
+    const prompt = buildFollowUpPrompt(
+      baseInput({ previousDrafts: ['Hola Julio, borrador 1', '  '] }),
+    );
     expect(prompt).toContain('YA DESCARTÓ');
     expect(prompt).toContain('Hola Julio, borrador 1');
     expect(prompt).not.toContain('Borrador 2');
@@ -148,7 +150,9 @@ describe('parseFollowUpDraft', () => {
 
   it('acepta el JSON dentro de un bloque ```json', () => {
     const result = parseFollowUpDraft(
-      '```json\n' + json({ message: MESSAGE, recalled_product_ids: [], suggested_product_ids: [] }) + '\n```',
+      '```json\n' +
+        json({ message: MESSAGE, recalled_product_ids: [], suggested_product_ids: [] }) +
+        '\n```',
       allowed,
     );
     expect(result.ok).toBe(true);
@@ -156,7 +160,10 @@ describe('parseFollowUpDraft', () => {
 
   it('listas ausentes cuentan como vacías', () => {
     const result = parseFollowUpDraft(json({ message: MESSAGE }), allowed);
-    expect(result).toMatchObject({ ok: true, draft: { recalled_product_ids: [], suggested_product_ids: [] } });
+    expect(result).toMatchObject({
+      ok: true,
+      draft: { recalled_product_ids: [], suggested_product_ids: [] },
+    });
   });
 
   it('rechaza un "recuerdo" de algo que el cliente NO compró', () => {
@@ -172,7 +179,10 @@ describe('parseFollowUpDraft', () => {
       json({ message: MESSAGE, recalled_product_ids: [], suggested_product_ids: [999] }),
       allowed,
     );
-    expect(result).toEqual({ ok: false, reason: expect.stringContaining('no están en el catálogo') });
+    expect(result).toEqual({
+      ok: false,
+      reason: expect.stringContaining('no están en el catálogo'),
+    });
   });
 
   it('rechaza sugerir un producto comprado que está sin existencias', () => {
@@ -194,7 +204,10 @@ describe('parseFollowUpDraft', () => {
   it.each([
     ['texto que no es JSON', 'Hola Julio'],
     ['un arreglo', json([1, 2])],
-    ['mensaje corto', json({ message: 'Hola', recalled_product_ids: [], suggested_product_ids: [] })],
+    [
+      'mensaje corto',
+      json({ message: 'Hola', recalled_product_ids: [], suggested_product_ids: [] }),
+    ],
     ['mensaje no texto', json({ message: 42 })],
     ['ids no lista', json({ message: MESSAGE, recalled_product_ids: 10 })],
     ['ids no válidos', json({ message: MESSAGE, suggested_product_ids: [-1] })],
@@ -240,7 +253,11 @@ describe('fallbackFollowUpMessage', () => {
   });
 
   it('sin nombre no deja una coma colgando', () => {
-    const message = fallbackFollowUpMessage({ ...input, customerName: ' ', personality: 'directo_comercial' });
+    const message = fallbackFollowUpMessage({
+      ...input,
+      customerName: ' ',
+      personality: 'directo_comercial',
+    });
     expect(message.startsWith('¡Buenas tardes! ')).toBe(true);
   });
 });
@@ -264,7 +281,17 @@ describe('naturalProductName', () => {
   it('el prompt usa los nombres naturales, nunca el texto del inventario', () => {
     const prompt = buildFollowUpPrompt(
       baseInput({
-        purchased: [{ id: 10, name: 'UVA PASA X LIBRA', category: null, last_bought: '2026-10-20', times: 1, in_stock: true, restocked: false }],
+        purchased: [
+          {
+            id: 10,
+            name: 'UVA PASA X LIBRA',
+            category: null,
+            last_bought: '2026-10-20',
+            times: 1,
+            in_stock: true,
+            restocked: false,
+          },
+        ],
         catalog: [{ id: 20, name: 'ARANDANOS CJ X 11.34K', category: null }],
         recentSales: [{ date: '2026-10-20', items: ['UVA PASA X LIBRA'] }],
       }),

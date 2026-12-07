@@ -31,7 +31,11 @@ const makeRepo = () => {
     }),
     create: jest.fn((partial: Partial<Row>) => ({ ...partial }) as Row),
     save: jest.fn(async (row: Row) => {
-      const stored = { ...clone(row), updated_at: new Date(Date.now()) };
+      const stored = {
+        ...clone(row),
+        id: row.id ?? String(rows.length + 1),
+        updated_at: new Date(Date.now()),
+      };
       const index = rows.findIndex((r) => sameChat(r, stored));
       if (index >= 0) {
         rows[index] = stored;
@@ -39,6 +43,13 @@ const makeRepo = () => {
         rows.push(stored);
       }
       return clone(stored);
+    }),
+    update: jest.fn(async ({ id }: { id: string }, patch: Partial<Row>) => {
+      const row = rows.find((r) => r.id === id);
+      if (row) {
+        Object.assign(row, patch);
+      }
+      return { affected: row ? 1 : 0 };
     }),
     delete: jest.fn(async (where: Where) => {
       const index = rows.findIndex((r) => sameChat(r, where));
@@ -83,6 +94,31 @@ describe('SellerSessionStore', () => {
     await expect(store.history(key)).resolves.toHaveLength(2);
   });
 
+  it('mensajes simultáneos del mismo chat no se pisan (ráfaga / webhooks en paralelo)', async () => {
+    await Promise.all([
+      store.markDay(key, '2026-12-07'),
+      store.append(key, { role: 'user', content: 'Hola' }),
+      store.append(key, { role: 'user', content: 'Tienes flor de jamaica y' }),
+      store.append(key, { role: 'user', content: 'Arandanos??' }),
+      store.rememberOrder(key, 'firma'),
+    ]);
+    const turns = await store.history(key);
+    expect(turns.map((turn) => turn.content)).toEqual([
+      'Hola',
+      'Tienes flor de jamaica y',
+      'Arandanos??',
+    ]);
+    expect(repo.rows[0].order_signatures).toEqual(['firma']);
+    expect(repo.rows[0].last_day).toBe('2026-12-07');
+  });
+
+  it('un error al guardar no traba el chat: la siguiente escritura sigue', async () => {
+    repo.save.mockRejectedValueOnce(new Error('db caída'));
+    await expect(store.append(key, { role: 'user', content: 'uno' })).rejects.toThrow('db caída');
+    await store.append(key, { role: 'user', content: 'dos' });
+    await expect(store.history(key)).resolves.toEqual([{ role: 'user', content: 'dos' }]);
+  });
+
   it('persiste en BD: otra instancia (tras un reinicio) ve la misma conversación', async () => {
     await store.markDay(key, '2026-10-30');
     await store.append(key, { role: 'user', content: 'hola' });
@@ -125,6 +161,21 @@ describe('SellerSessionStore', () => {
     await store.append(key, { role: 'user', content: 'hola' });
     await store.reset(key);
     await expect(store.history(key)).resolves.toEqual([]);
+  });
+
+  it('reset NO borra la fila: el historial de Agente → Chats cuelga de ella', async () => {
+    await store.append(key, { role: 'user', content: 'hola' });
+    await store.rememberOrder(key, 'sig-A');
+    await store.reset(key);
+    expect(repo.delete).not.toHaveBeenCalled();
+    expect(repo.rows).toHaveLength(1);
+    expect(repo.rows[0]).toMatchObject({ turns: [], order_signatures: [], cart: null });
+  });
+
+  it('reset de un chat que no existe no hace nada', async () => {
+    await store.reset(key);
+    expect(repo.update).not.toHaveBeenCalled();
+    expect(repo.rows).toHaveLength(0);
   });
 
   it('una conversación vencida no devuelve turnos', async () => {
@@ -219,13 +270,18 @@ describe('SellerSessionStore.reset · filtro fuera de tema', () => {
     );
   });
 
-  it('sin silencio la borra como siempre', async () => {
+  it('sin silencio limpia la charla y también los avisos fuera de tema (sin borrar la fila)', async () => {
     const repo = {
       findOne: jest.fn().mockResolvedValue({ id: '5', muted_at: null }),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
       delete: jest.fn(),
     };
     const store = new SellerSessionStore(repo as never);
     await store.reset({ companyId: 7, channel: 'telegram', chatId: '1' });
-    expect(repo.delete).toHaveBeenCalled();
+    expect(repo.delete).not.toHaveBeenCalled();
+    expect(repo.update).toHaveBeenCalledWith(
+      { id: '5' },
+      { turns: [], cart: null, order_signatures: [], last_day: null, off_topic_strikes: 0 },
+    );
   });
 });

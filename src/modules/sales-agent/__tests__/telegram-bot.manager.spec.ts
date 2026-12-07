@@ -1,3 +1,4 @@
+import type { ProductPhotoReader } from '../product-photo-reader.service';
 import type { ConfigService } from '@nestjs/config';
 
 import type { SalesBotConfig } from '@/config/sales-bot.config';
@@ -8,6 +9,8 @@ import type { SalesAgentService } from '../seller-agent.service';
 import type { SalesBotConfigService } from '../sales-bot-config.service';
 import type { SellerSessionStore } from '../internal/session-store';
 import type { SalesBotConfigEntity } from '../entities/sales-bot-config.entity';
+import type { ChatReplyCoalescer } from '../internal/chat-reply-coalescer';
+import type { AgentChatLogService } from '../agent-chat-log.service';
 import type { SalesBotTakeoverService } from '../sales-bot-takeover.service';
 import type { SalesAgentAccessService } from '@/modules/sales-agent-access/sales-agent-access.service';
 
@@ -39,6 +42,7 @@ const dbConfig = (companyId: number, token = 'tkn'): SalesBotConfigEntity =>
 
 interface Harness {
   manager: TelegramBotManager;
+  warmUp: jest.Mock;
   startSpy: jest.SpyInstance;
   stopSpy: jest.SpyInstance;
   listRunnable: jest.Mock;
@@ -54,7 +58,8 @@ const makeManager = (env: SalesBotConfig): Harness => {
   } as unknown as ConfigService;
 
   const isReady = jest.fn().mockReturnValue(true);
-  const agent = { isReady } as unknown as SalesAgentService;
+  const warmUp = jest.fn().mockResolvedValue(undefined);
+  const agent = { isReady, warmUp } as unknown as SalesAgentService;
   const sessions = {} as unknown as SellerSessionStore;
 
   const listRunnable = jest.fn().mockResolvedValue([]);
@@ -85,8 +90,21 @@ const makeManager = (env: SalesBotConfig): Harness => {
     botConfig,
     takeovers,
     access,
+    {} as unknown as AgentChatLogService,
+    {} as unknown as ChatReplyCoalescer,
+    {} as unknown as ProductPhotoReader,
   );
-  return { manager, startSpy, stopSpy, listRunnable, getEntity, isReady, enabledIds, isEnabled };
+  return {
+    manager,
+    startSpy,
+    stopSpy,
+    listRunnable,
+    getEntity,
+    isReady,
+    enabledIds,
+    isEnabled,
+    warmUp,
+  };
 };
 
 afterEach(() => jest.restoreAllMocks());
@@ -104,6 +122,14 @@ describe('TelegramBotManager.onModuleInit', () => {
     h.listRunnable.mockResolvedValue([dbConfig(7), dbConfig(8)]);
     await h.manager.onModuleInit();
     expect(h.startSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('precarga el agente de cada negocio al arrancar su worker', async () => {
+    const h = makeManager(envConfig());
+    h.listRunnable.mockResolvedValue([dbConfig(7), dbConfig(8)]);
+    await h.manager.onModuleInit();
+    expect(h.warmUp).toHaveBeenCalledWith(7);
+    expect(h.warmUp).toHaveBeenCalledWith(8);
   });
 
   it('arranca el bot legacy por env si su negocio NO está en BD', async () => {

@@ -66,6 +66,44 @@ export class SalesBotConversationEntity {
   @Column({ type: 'timestamptz', nullable: true })
   muted_at!: Date | null;
 
+  /*
+   * Datos para Agente → Chats. Los escribe SOLO `AgentChatLogService` con SQL
+   * propio: `insert/update: false` evita que el `save()` de la memoria del
+   * agente pise con valores viejos lo que el registro acaba de escribir.
+   */
+
+  /** Nombre visible del cliente en el canal. */
+  @Column({ type: 'varchar', length: 160, nullable: true, insert: false, update: false })
+  customer_display_name!: string | null;
+
+  /** Teléfono del cliente (dígitos), si el canal lo da. */
+  @Column({ type: 'varchar', length: 32, nullable: true, insert: false, update: false })
+  customer_phone!: string | null;
+
+  /** Cuenta del negocio que atiende (número de WhatsApp o @bot de Telegram). */
+  @Column({ type: 'varchar', length: 120, nullable: true, insert: false, update: false })
+  channel_account!: string | null;
+
+  /** Telegram Business: conexión con la que se responde a un chat `b:`. */
+  @Column({ type: 'varchar', length: 160, nullable: true, insert: false, update: false })
+  telegram_business_connection_id!: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true, insert: false, update: false })
+  last_message_at!: Date | null;
+
+  @Column({ type: 'varchar', length: 160, nullable: true, insert: false, update: false })
+  last_message_preview!: string | null;
+
+  @Column({
+    type: 'enum',
+    enum: ['customer', 'agent', 'human', 'system'],
+    enumName: 'sales_bot_message_author',
+    nullable: true,
+    insert: false,
+    update: false,
+  })
+  last_message_author!: 'customer' | 'agent' | 'human' | 'system' | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;
 

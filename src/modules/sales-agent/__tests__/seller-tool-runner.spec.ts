@@ -957,3 +957,154 @@ describe('SellerToolRunner · flag_off_topic (anti-troll)', () => {
     expect(guard.mute).toHaveBeenCalled();
   });
 });
+
+describe('SellerToolRunner · show_product_photo (fotos de productos)', () => {
+  const photoRow = {
+    id: '55',
+    name: 'FLOR DE JAMAICA X LIBRA',
+    path: 'inventory_items/7/jamaica.webp',
+  };
+  const withPhotos = (
+    overrides: {
+      picked?: Array<{ product_id: number; path: string; name: string }>;
+      sent?: number[];
+    } = {},
+  ): SellerToolContext => ({
+    ...context,
+    photos: {
+      picked: overrides.picked ?? [],
+      sentToday: jest.fn().mockResolvedValue(new Set(overrides.sent ?? [])),
+    },
+  });
+  const call = (args: Record<string, unknown>) => ({ name: 'show_product_photo', args });
+
+  it('existe la herramienta y exige product_id', () => {
+    const tool = SELLER_TOOLS.find((entry) => entry.name === 'show_product_photo');
+    expect(tool?.parameters).toMatchObject({ required: ['product_id'] });
+  });
+
+  it('producto del negocio con foto → la adjunta (ruta, no URL) y le dice que no la anuncie', async () => {
+    const query = jest.fn().mockResolvedValue([photoRow]);
+    const result = await makeRunner(query).execute(call({ product_id: 55 }), withPhotos());
+    expect(result.image).toEqual({
+      product_id: 55,
+      path: 'inventory_items/7/jamaica.webp',
+      name: 'FLOR DE JAMAICA X LIBRA',
+    });
+    expect(result.response).toMatchObject({ status: 'attached' });
+    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    // Acotado al negocio, vendible y con la foto heredada del base.
+    expect(sql).toMatch(/p\.is_archived = false/);
+    expect(sql).toMatch(/p\.use_parent_image AND p\.parent_id IS NOT NULL THEN parent\.image/);
+    expect(params[0]).toBe(55);
+    expect(params).toContain('7');
+  });
+
+  it('producto sin foto → no adjunta nada', async () => {
+    const query = jest.fn().mockResolvedValue([{ ...photoRow, path: null }]);
+    const result = await makeRunner(query).execute(call({ product_id: 55 }), withPhotos());
+    expect(result.image).toBeUndefined();
+    expect(result.response).toMatchObject({ status: 'no_photo' });
+  });
+
+  it('producto de otro negocio o no vendible → not_found', async () => {
+    const query = jest.fn().mockResolvedValue([]);
+    const result = await makeRunner(query).execute(call({ product_id: 999 }), withPhotos());
+    expect(result.image).toBeUndefined();
+    expect(result.response).toMatchObject({ status: 'not_found' });
+  });
+
+  it('id inválido → no consulta la base', async () => {
+    const query = jest.fn();
+    const result = await makeRunner(query).execute(call({ product_id: 'jamaica' }), withPhotos());
+    expect(result.response).toMatchObject({ status: 'invalid_product' });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('la misma foto dos veces en la respuesta no se duplica', async () => {
+    const query = jest.fn();
+    const picked = [{ product_id: 55, path: 'x', name: 'Jamaica' }];
+    const result = await makeRunner(query).execute(
+      call({ product_id: 55 }),
+      withPhotos({ picked }),
+    );
+    expect(result.image).toBeUndefined();
+    expect(result.response).toMatchObject({ status: 'attached' });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('tope de 3 fotos por respuesta', async () => {
+    const query = jest.fn();
+    const picked = [1, 2, 3].map((id) => ({ product_id: id, path: 'x', name: String(id) }));
+    const result = await makeRunner(query).execute(
+      call({ product_id: 55 }),
+      withPhotos({ picked }),
+    );
+    expect(result.image).toBeUndefined();
+    expect(result.response).toMatchObject({ status: 'limit_reached' });
+  });
+
+  it('ya enviada hoy en este chat → no se repite', async () => {
+    const query = jest.fn().mockResolvedValue([photoRow]);
+    const result = await makeRunner(query).execute(
+      call({ product_id: 55 }),
+      withPhotos({ sent: [55] }),
+    );
+    expect(result.image).toBeUndefined();
+    expect(result.response).toMatchObject({ status: 'already_sent' });
+  });
+
+  it('un canal que no envía fotos → unavailable, sin consultar', async () => {
+    const query = jest.fn();
+    const result = await makeRunner(query).execute(call({ product_id: 55 }), context);
+    expect(result.response).toMatchObject({ status: 'unavailable' });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('la búsqueda marca has_photo solo en los productos con foto', async () => {
+    const query = jest.fn().mockResolvedValue([
+      {
+        family_id: '10',
+        family_name: 'JAMAICA',
+        id: '55',
+        name: 'JAMAICA X LIBRA',
+        sku_code: null,
+        bar_code: null,
+        parent_id: null,
+        stock: '10',
+        parent_stock: null,
+        category: null,
+        packaging: null,
+        packaging_value: null,
+        prices: [],
+        has_photo: true,
+      },
+      {
+        family_id: '10',
+        family_name: 'JAMAICA',
+        id: '56',
+        name: 'JAMAICA X MEDIA',
+        sku_code: null,
+        bar_code: null,
+        parent_id: '55',
+        stock: '0',
+        parent_stock: '10',
+        category: null,
+        packaging: null,
+        packaging_value: null,
+        prices: [],
+        has_photo: false,
+      },
+    ]);
+    const result = await makeRunner(query).execute(
+      { name: 'search_products', args: { query: 'jamaica' } },
+      context,
+    );
+    const families = result.response.families as Array<{
+      presentations: Array<Record<string, unknown>>;
+    }>;
+    expect(families[0].presentations[0].has_photo).toBe(true);
+    expect(families[0].presentations[1]).not.toHaveProperty('has_photo');
+    expect(String(query.mock.calls.at(-1)?.[0])).toMatch(/AS has_photo/);
+  });
+});

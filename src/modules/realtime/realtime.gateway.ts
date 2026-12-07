@@ -214,6 +214,26 @@ export class RealtimeGateway implements OnGatewayConnection {
   }
 
   /**
+   * Emite `agent-chats:changed` a la room company-wide: llegó un mensaje a un
+   * chat del agente o cambió quién lo atiende. Agente → Chats (lista, hilo
+   * abierto y contador del menú) se refresca. Sin datos del cliente: el front
+   * los pide con sus permisos. Best-effort (el llamador envuelve en try/catch).
+   */
+  emitAgentChatsChanged(companyId: number, payload: AgentChatsChangedPayload): void {
+    const body: AgentChatsChangedPayload = { ...payload, companyId };
+    this.server.to(this.companyRoom(companyId)).emit(AGENT_CHATS_CHANGED_EVENT, body);
+  }
+
+  /**
+   * El agente está (o dejó de estar) preparando una respuesta en un chat:
+   * Agente → Chats muestra "escribiendo…". Solo el id del chat. Best-effort.
+   */
+  emitAgentChatsTyping(companyId: number, payload: AgentChatsTypingPayload): void {
+    const body: AgentChatsTypingPayload = { ...payload, companyId };
+    this.server.to(this.companyRoom(companyId)).emit(AGENT_CHATS_TYPING_EVENT, body);
+  }
+
+  /**
    * Emite `event` a ciertos USUARIOS, estén en el negocio que estén (room
    * `user:<id>`). Para avisos que cruzan sucursales; el llamador decide a quién
    * (p. ej. los dueños del negocio donde pasó). Best-effort.
@@ -310,6 +330,23 @@ export interface AlertCreatedPayload {
   severity?: string;
 }
 
+/** Evento de invalidación de Agente → Chats (mensaje nuevo o cambio de control). */
+export const AGENT_CHATS_CHANGED_EVENT = 'agent-chats:changed';
+
+export const AGENT_CHATS_TYPING_EVENT = 'agent-chats:typing';
+
+export interface AgentChatsTypingPayload {
+  companyId?: number;
+  conversation_id: number;
+  active: boolean;
+}
+
+export interface AgentChatsChangedPayload {
+  companyId?: number;
+  conversation_id: number;
+  reason: 'message' | 'control';
+}
+
 /** Evento de invalidación de la bandeja de pedidos del agente de ventas. */
 export const AGENT_ORDERS_CHANGED_EVENT = 'agent-orders:changed';
 
@@ -320,7 +357,14 @@ export const AGENT_ORDERS_CHANGED_EVENT = 'agent-orders:changed';
  */
 export interface AgentOrdersChangedPayload {
   companyId?: number;
-  reason?: 'created' | 'status_changed' | 'updated' | 'cancelled' | 'customer_request';
+  reason?:
+    | 'created'
+    | 'status_changed'
+    | 'updated'
+    | 'cancelled'
+    | 'customer_request'
+    | 'request_resolved'
+    | 'ticket_changed';
   reference?: string;
   /** Id del pedido, para abrirlo desde un aviso (los datos se piden aparte, con permisos). */
   order_id?: number;

@@ -20,6 +20,7 @@ import type { AuthUser } from '@/common/types/jwt-payload.type';
 import { SalesAgentEnabledGuard } from '@/modules/sales-agent-access/sales-agent-enabled.guard';
 
 import {
+  AgentOrdersBoardQueryDto,
   LinkAgentOrderTicketDto,
   ListAgentOrdersQueryDto,
   UpdateAgentOrderStatusDto,
@@ -27,6 +28,7 @@ import {
 import {
   SalesAgentOrdersService,
   type AgentOrderView,
+  type AgentOrdersBoard,
   type AgentOrdersList,
 } from './sales-agent-orders.service';
 
@@ -59,6 +61,24 @@ export class SalesAgentOrdersController {
       search: query.search,
       page: query.page ?? 1,
       limit: query.limit ?? 25,
+    });
+  }
+
+  @Get('board')
+  @ApiOperation({
+    summary:
+      'Tablero: pedidos realizados, tomados, con cambios y cerrados (rango, hoy por defecto).',
+  })
+  @ApiResponse({ status: HttpStatus.OK })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: 'Rango incompleto.' })
+  board(
+    @Query() query: AgentOrdersBoardQueryDto,
+    @CurrentCompany() companyId: number,
+  ): Promise<AgentOrdersBoard> {
+    return this.orders.board(companyId, {
+      from: query.from,
+      to: query.to,
+      search: query.search,
     });
   }
 
@@ -97,6 +117,20 @@ export class SalesAgentOrdersController {
       note: dto.note,
       userId: user.user_id,
     });
+  }
+
+  @Patch(':id/request/resolve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Marca como atendida la solicitud del cliente (sale de "Cambios").' })
+  @ApiResponse({ status: HttpStatus.OK })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: 'No hay solicitud por atender.' })
+  resolveRequest(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentCompany() companyId: number,
+    @CurrentUser() user: AuthUser,
+  ): Promise<AgentOrderView> {
+    return this.orders.resolveRequest(companyId, id, user.user_id);
   }
 
   @Post(':id/link-ticket')
