@@ -23,6 +23,7 @@ import {
   type BurstOutcome,
 } from '../../internal/chat-reply-coalescer';
 import { burstGraceMs } from '../../internal/burst-timing';
+import { WhatsappConnectionService } from '../whatsapp/whatsapp-connection.service';
 import type { SellerReply } from '../../internal/types';
 
 /** Canal de la TOMA de control (por historia, distinto del de la sesión). */
@@ -155,6 +156,7 @@ export class WhatsappWebRelayService {
     private readonly chatLog: AgentChatLogService,
     private readonly photos: ProductPhotoReader,
     private readonly coalescer: ChatReplyCoalescer,
+    private readonly connection: WhatsappConnectionService,
   ) {}
 
   /**
@@ -170,6 +172,11 @@ export class WhatsappWebRelayService {
     message: WhatsappWebHumanMessage = {},
   ): Promise<{ paused_until: string | null }> {
     await this.access.assertEnabled(companyId);
+    // Con la conexión directa, lo que el agente envía llega a una sesión QR
+    // vieja como "mensaje propio": no es una persona y no debe pausarlo.
+    if (await this.connection.isConnected(companyId)) {
+      return { paused_until: null };
+    }
     const chat = chatId.trim();
     const result = await this.takeovers.pause(companyId, CHANNEL, chat);
     // Lo que el agente iba a responder en este chat ya no se envía.
@@ -217,6 +224,10 @@ export class WhatsappWebRelayService {
 
     // Agente inhabilitado para el negocio (panel superadmin): no responde nada.
     if (!(await this.access.isEnabled(companyId))) {
+      return NO_REPLY;
+    }
+    // Conectado directo con Meta: responde el webhook; el QR no debe duplicar.
+    if (await this.connection.isConnected(companyId)) {
       return NO_REPLY;
     }
     const config = await this.botConfig.getEntity(companyId, SALES_BOT_CHANNELS.WHATSAPP);

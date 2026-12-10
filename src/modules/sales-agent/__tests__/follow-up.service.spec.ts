@@ -1,3 +1,4 @@
+import type { WhatsappOutboundService } from '../channels/whatsapp/whatsapp-outbound.service';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { DataSource, Repository } from 'typeorm';
@@ -87,6 +88,8 @@ interface Harness {
   save: jest.Mock;
   update: jest.Mock;
   qb: Record<string, jest.Mock>;
+  outboundSend: jest.Mock;
+  find: jest.Mock;
 }
 
 const makeService = (
@@ -117,6 +120,7 @@ const makeService = (
   const isEnabled = jest.fn().mockReturnValue(true);
   const gemini = {
     isEnabled,
+    isEnabledFor: jest.fn(async () => isEnabled() as boolean),
     streamRound,
     resolveModel: jest.fn().mockReturnValue('gemini-flash-lite-latest'),
   } as unknown as GeminiClient;
@@ -152,6 +156,7 @@ const makeService = (
     save,
     update,
     createQueryBuilder: jest.fn(() => qb),
+    find: jest.fn().mockResolvedValue([]),
   } as unknown as Repository<SalesAgentFollowUpEntity>;
 
   const configService = {
@@ -160,6 +165,9 @@ const makeService = (
 
   const recordChat = jest.fn().mockResolvedValue({ conversation_id: 3, message_id: 9 });
   const chatLog = { record: recordChat } as unknown as AgentChatLogService;
+
+  const outboundSend = jest.fn().mockResolvedValue('573001112233');
+  const outbound = { sendText: outboundSend } as unknown as WhatsappOutboundService;
 
   const service = new FollowUpService(
     configService,
@@ -171,9 +179,12 @@ const makeService = (
     sessions,
     repo,
     chatLog,
+    outbound,
   );
   return {
     service,
+    outboundSend,
+    find: repo.find as jest.Mock,
     recordChat,
     query,
     streamRound,
@@ -554,5 +565,74 @@ describe('phoneFromChatId', () => {
     ['grupo@g.us', ''],
   ])('%s → %p', (jid, expected) => {
     expect(phoneFromChatId(jid)).toBe(expected);
+  });
+});
+
+describe('FollowUpService.send (conexión directa con Meta)', () => {
+  const user = { user_id: 4, name: 'Enrique' };
+  const input = { customer_id: 5, message: 'Hola Ana, ¿cómo vas?', phone: '300 111 2233' };
+
+  it('envía desde el servidor y lo registra en el canal de la Cloud API', async () => {
+    const h = makeService();
+    await h.service.send(COMPANY, user, input);
+    expect(h.outboundSend).toHaveBeenCalledWith(COMPANY, '573001112233', 'Hola Ana, ¿cómo vas?');
+    expect(h.save).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: 'whatsapp', chat_id: '573001112233' }),
+    );
+    expect(h.recordChat).toHaveBeenCalledWith(
+      expect.objectContaining({ channel: 'whatsapp', chatId: '573001112233', author: 'human' }),
+    );
+  });
+
+  it('si la persona lo envía desde el teléfono solo lo registra', async () => {
+    const h = makeService();
+    await h.service.send(COMPANY, user, { ...input, opened_externally: true });
+    expect(h.outboundSend).not.toHaveBeenCalled();
+    expect(h.save).toHaveBeenCalled();
+  });
+
+  it('si Meta no deja enviar (ventana cerrada) no registra nada', async () => {
+    const h = makeService();
+    h.outboundSend.mockRejectedValue(new Error('WHATSAPP_WINDOW_CLOSED'));
+    await expect(h.service.send(COMPANY, user, input)).rejects.toThrow('WHATSAPP_WINDOW_CLOSED');
+    expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['mensaje vacío', { message: '   ' }],
+    ['número inválido', { phone: '123' }],
+  ])('rechaza %s sin enviar', async (_label, override) => {
+    const h = makeService();
+    await expect(h.service.send(COMPANY, user, { ...input, ...override })).rejects.toThrow();
+    expect(h.outboundSend).not.toHaveBeenCalled();
+  });
+
+  it('rechaza un cliente de otro negocio sin enviar', async () => {
+    const h = makeService({ customer: null });
+    await expect(h.service.send(COMPANY, user, input)).rejects.toThrow();
+    expect(h.outboundSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('FollowUpService.wasRecentlySent', () => {
+  const row = (message: string, hoursAgo: number) => ({
+    message,
+    created_at: new Date(Date.now() - hoursAgo * 3_600_000),
+  });
+
+  it('reconoce el mismo texto enviado hace poco', async () => {
+    const h = makeService();
+    h.find.mockResolvedValue([row('Hola Ana', 1)]);
+    await expect(h.service.wasRecentlySent(COMPANY, '57300', '  Hola Ana ')).resolves.toBe(true);
+  });
+
+  it('otro texto o un seguimiento viejo no cuentan', async () => {
+    const h = makeService();
+    h.find.mockResolvedValue([row('Hola Ana', 30)]);
+    await expect(h.service.wasRecentlySent(COMPANY, '57300', 'Hola Ana')).resolves.toBe(false);
+    h.find.mockResolvedValue([row('Otro saludo', 1)]);
+    await expect(h.service.wasRecentlySent(COMPANY, '57300', 'Hola Ana')).resolves.toBe(false);
+    h.find.mockResolvedValue([]);
+    await expect(h.service.wasRecentlySent(COMPANY, '57300', 'Hola Ana')).resolves.toBe(false);
   });
 });

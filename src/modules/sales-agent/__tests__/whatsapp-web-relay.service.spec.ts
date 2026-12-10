@@ -1,3 +1,4 @@
+import type { WhatsappConnectionService } from '../channels/whatsapp/whatsapp-connection.service';
 import type { ProductPhotoReader } from '../product-photo-reader.service';
 import {
   RELAY_REQUEST_TIMEOUT_MS,
@@ -31,6 +32,7 @@ const order: ClosedOrder = {
 };
 
 interface Harness {
+  isConnected: jest.Mock;
   isMuted: jest.Mock;
   relay: WhatsappWebRelayService;
   accessEnabled: jest.Mock;
@@ -116,6 +118,8 @@ const makeRelay = (config: Partial<SalesBotConfigEntity> | null): Harness => {
 
   // Sin espera en los tests: la ráfaga arranca en el siguiente tick.
   const coalescer = new ChatReplyCoalescer({ graceMs: 0, maxWaitMs: 0 });
+  const isConnected = jest.fn().mockResolvedValue(false);
+  const connection = { isConnected } as unknown as WhatsappConnectionService;
   const relay = new WhatsappWebRelayService(
     agent,
     sessions,
@@ -126,8 +130,10 @@ const makeRelay = (config: Partial<SalesBotConfigEntity> | null): Harness => {
     chatLog,
     photos,
     coalescer,
+    connection,
   );
   return {
+    isConnected,
     warmUp,
     coalescer,
     memory,
@@ -869,5 +875,30 @@ describe('WhatsappWebRelayService — precarga del agente', () => {
     await h.relay.reply(7, incoming({ message_id: 'W2', text: 'y frijol?' }));
     expect(h.warmUp).toHaveBeenCalledTimes(1);
     expect(h.warmUp).toHaveBeenCalledWith(7);
+  });
+});
+
+describe('WhatsappWebRelayService · negocio ya conectado directo con Meta', () => {
+  it('no responde por el QR (respondería dos veces) ni registra nada', async () => {
+    const h = makeRelay({ enabled: true } as Partial<SalesBotConfigEntity>);
+    h.isConnected.mockResolvedValue(true);
+    const result = await h.relay.reply(7, {
+      chat_id: '573001112233@s.whatsapp.net',
+      text: 'Hola',
+      message_id: 'm-meta',
+    });
+    expect(result).toEqual({ reply: null, notifications: [] });
+    expect(h.handleMessage).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
+  });
+
+  it('un mensaje propio visto por la sesión QR vieja no pausa al agente', async () => {
+    const h = makeRelay({ enabled: true } as Partial<SalesBotConfigEntity>);
+    h.isConnected.mockResolvedValue(true);
+    await expect(h.relay.takeover(7, '573001112233@s.whatsapp.net', { text: 'x' })).resolves.toEqual(
+      { paused_until: null },
+    );
+    expect(h.pause).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
   });
 });

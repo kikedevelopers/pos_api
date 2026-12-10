@@ -1,3 +1,6 @@
+import type { FollowUpService } from '../follow-up.service';
+import type { WhatsappWindowService } from '../channels/whatsapp/whatsapp-window.service';
+import type { WhatsappOutboundService } from '../channels/whatsapp/whatsapp-outbound.service';
 import type { ProductPhotoReader } from '../product-photo-reader.service';
 import type { ConfigService } from '@nestjs/config';
 
@@ -58,6 +61,14 @@ interface Harness {
   uploadMedia: jest.SpyInstance;
   sendImage: jest.SpyInstance;
   coalescer: ChatReplyCoalescer;
+  agent: SalesAgentService;
+  pause: jest.Mock;
+  notify: jest.Mock;
+  attachPendingContext: jest.Mock;
+  wasRecentlySent: jest.Mock;
+  lastInboundAt: jest.Mock;
+  notifyOwner: jest.Mock;
+  downloadMedia: jest.SpyInstance;
   /** Procesa y espera a que la respuesta agrupada (si la hay) salga. */
   run: (messages: WhatsappIncomingMessage[]) => Promise<void>;
 }
@@ -74,6 +85,7 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
   const agent = {
     isReady: jest.fn().mockReturnValue(true),
     isMuted: jest.fn().mockResolvedValue(false),
+    transcribeAudio: jest.fn().mockResolvedValue('¿tienes uva pasa?'),
     warmUp,
     handleMessage,
     greeting: jest
@@ -108,11 +120,13 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
   const access = { isEnabled } as unknown as SalesAgentAccessService;
 
   const isPaused = jest.fn().mockResolvedValue(false);
-  const takeovers = { isPaused } as unknown as SalesBotTakeoverService;
+  const pause = jest.fn().mockResolvedValue({ paused_until: null });
+  const takeovers = { isPaused, pause } as unknown as SalesBotTakeoverService;
   const record = jest.fn().mockResolvedValue({ conversation_id: 3, message_id: 1 });
+  const notify = jest.fn();
   const typing = jest.fn();
   const photosSentToday = jest.fn().mockResolvedValue(new Set());
-  const chatLog = { record, typing, photosSentToday } as unknown as AgentChatLogService;
+  const chatLog = { record, typing, notify, photosSentToday } as unknown as AgentChatLogService;
   const readPhoto = jest.fn().mockResolvedValue({
     data: Buffer.from('img'),
     mimeType: 'image/webp',
@@ -125,6 +139,17 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
   const sendImage = jest.spyOn(WhatsappClient.prototype, 'sendImage').mockResolvedValue(true);
   const coalescer = new ChatReplyCoalescer({ graceMs: 0, maxWaitMs: 0 });
 
+  const attachPendingContext = jest.fn().mockResolvedValue(false);
+  const wasRecentlySent = jest.fn().mockResolvedValue(false);
+  const followUps = { attachPendingContext, wasRecentlySent } as unknown as FollowUpService;
+  const lastInboundAt = jest.fn().mockResolvedValue(null);
+  const windows = { lastInboundAt } as unknown as WhatsappWindowService;
+  const notifyOwner = jest.fn().mockResolvedValue(true);
+  const outbound = { notifyOwner } as unknown as WhatsappOutboundService;
+  const downloadMedia = jest
+    .spyOn(WhatsappClient.prototype, 'downloadMedia')
+    .mockResolvedValue(Buffer.from('audio'));
+
   const handler = new WhatsappHandlerService(
     configService,
     agent,
@@ -135,6 +160,9 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
     chatLog,
     coalescer,
     photos,
+    followUps,
+    windows,
+    outbound,
   );
   const run = async (messages: WhatsappIncomingMessage[]) => {
     await handler.process(messages);
@@ -157,6 +185,14 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
     readPhoto,
     uploadMedia,
     sendImage,
+    agent,
+    pause,
+    notify,
+    attachPendingContext,
+    wasRecentlySent,
+    lastInboundAt,
+    notifyOwner,
+    downloadMedia,
   };
 };
 
@@ -263,6 +299,9 @@ describe('WhatsappHandlerService.process', () => {
       { record: jest.fn(), typing: jest.fn() } as unknown as AgentChatLogService,
       new ChatReplyCoalescer({ graceMs: 0, maxWaitMs: 0 }),
       { read: jest.fn() } as unknown as ProductPhotoReader,
+      {} as unknown as FollowUpService,
+      {} as unknown as WhatsappWindowService,
+      {} as unknown as WhatsappOutboundService,
     );
     await handler.process([message()]);
 
@@ -497,5 +536,161 @@ describe('WhatsappHandlerService · precarga del agente', () => {
     await h.run([message({ messageId: 'wamid.w2', text: 'y frijol?' })]);
     expect(h.warmUp).toHaveBeenCalledTimes(1);
     expect(h.warmUp).toHaveBeenCalledWith(7);
+  });
+});
+
+describe('WhatsappHandlerService · notas de voz', () => {
+  const voice = message({
+    text: '',
+    messageId: 'wamid.voice',
+    audio: { mediaId: 'MEDIA-9', mimeType: 'audio/ogg' },
+  });
+
+  it('descarga, transcribe y responde como a un texto', async () => {
+    const h = makeHandler(tenant());
+    await h.run([voice]);
+    expect(h.downloadMedia).toHaveBeenCalledWith(
+      expect.objectContaining({ mediaId: 'MEDIA-9', token: 'shared-token' }),
+    );
+    expect(h.record).toHaveBeenCalledWith(
+      expect.objectContaining({ author: 'customer', text: '¿tienes uva pasa?', kind: 'audio' }),
+    );
+    expect(h.handleMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('si no se entiende, pide repetir sin llamar al vendedor', async () => {
+    const h = makeHandler(tenant());
+    h.downloadMedia.mockResolvedValue(null);
+    await h.run([voice]);
+    expect(h.handleMessage).not.toHaveBeenCalled();
+    expect(h.sendText).toHaveBeenCalledTimes(1);
+    expect(h.record).toHaveBeenCalledWith(
+      expect.objectContaining({ author: 'customer', text: 'Nota de voz' }),
+    );
+  });
+
+  it('con una persona al mando no gasta en transcribir ni responde', async () => {
+    const h = makeHandler(tenant());
+    h.isPaused.mockResolvedValue(true);
+    await h.run([voice]);
+    expect(h.downloadMedia).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(h.append).not.toHaveBeenCalled();
+  });
+
+  it('en silencio por fuera de tema no transcribe ni contesta', async () => {
+    const h = makeHandler(tenant());
+    (h.agent.isMuted as jest.Mock).mockResolvedValue(true);
+    await h.run([voice]);
+    expect(h.downloadMedia).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
+});
+
+describe('WhatsappHandlerService · lo que se escribe desde el teléfono (coexistencia)', () => {
+  const echo = {
+    phoneNumberId: '111',
+    to: '573001112233',
+    text: 'Ya te lo envío',
+    messageId: 'wamid.echo',
+    sentAt: Date.parse('2026-12-10T15:00:00Z'),
+  };
+
+  it('pausa al agente en ese chat y guarda el mensaje como persona', async () => {
+    const h = makeHandler(tenant());
+    await h.handler.processEchoes([echo]);
+    expect(h.pause).toHaveBeenCalledWith(7, 'whatsapp', '573001112233');
+    expect(h.record).toHaveBeenCalledWith(
+      expect.objectContaining({ author: 'human', text: 'Ya te lo envío' }),
+    );
+    expect(h.append).toHaveBeenCalledWith(expect.anything(), {
+      role: 'assistant',
+      content: 'Ya te lo envío',
+    });
+    expect(h.notify).toHaveBeenCalledWith(7, 3, 'control');
+  });
+
+  it('una foto o sticker (sin texto) igual pausa, sin registrar mensaje', async () => {
+    const h = makeHandler(tenant());
+    await h.handler.processEchoes([{ ...echo, text: '' }]);
+    expect(h.pause).toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
+  });
+
+  it('la bienvenida automática (segundos después del cliente) no pausa', async () => {
+    const h = makeHandler(tenant());
+    h.lastInboundAt.mockResolvedValue(new Date(echo.sentAt - 3_000));
+    await h.handler.processEchoes([echo]);
+    expect(h.pause).not.toHaveBeenCalled();
+    expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it('una respuesta minutos después del cliente sí es de una persona', async () => {
+    const h = makeHandler(tenant());
+    h.lastInboundAt.mockResolvedValue(new Date(echo.sentAt - 5 * 60_000));
+    await h.handler.processEchoes([echo]);
+    expect(h.pause).toHaveBeenCalled();
+  });
+
+  it('un saludo de seguimiento enviado desde el teléfono no apaga al agente', async () => {
+    const h = makeHandler(tenant());
+    h.wasRecentlySent.mockResolvedValue(true);
+    await h.handler.processEchoes([echo]);
+    expect(h.pause).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
+  });
+
+  it('no procesa dos veces la misma reentrega', async () => {
+    const h = makeHandler(tenant());
+    await h.handler.processEchoes([echo]);
+    await h.handler.processEchoes([echo]);
+    expect(h.pause).toHaveBeenCalledTimes(1);
+  });
+
+  it('sin negocio activo o con el agente inhabilitado no hace nada', async () => {
+    const none = makeHandler(null);
+    await none.handler.processEchoes([echo]);
+    expect(none.pause).not.toHaveBeenCalled();
+
+    const disabled = makeHandler(tenant());
+    disabled.isEnabled.mockResolvedValue(false);
+    await disabled.handler.processEchoes([echo]);
+    expect(disabled.pause).not.toHaveBeenCalled();
+  });
+
+  it('un fallo interno no se propaga al webhook', async () => {
+    const h = makeHandler(tenant());
+    h.pause.mockRejectedValue(new Error('bd caída'));
+    await expect(h.handler.processEchoes([echo])).resolves.toBeUndefined();
+  });
+});
+
+describe('WhatsappHandlerService · aviso al dueño', () => {
+  it('con la conexión directa usa el envío que respeta la ventana de 24 h', async () => {
+    const h = makeHandler(
+      tenant({
+        owner_chat_id: '573009990000',
+        whatsapp_connected_at: new Date(),
+        whatsapp_access_token: 'propio',
+      }),
+    );
+    h.handleMessage.mockResolvedValue({ reply: 'Listo', orders: [], notices: ['Cancelaron'] });
+    await h.run([message({ messageId: 'wamid.owner' })]);
+    expect(h.notifyOwner).toHaveBeenCalledWith(
+      7,
+      { phoneNumberId: '111', token: 'propio' },
+      '573009990000',
+      'Cancelaron',
+    );
+  });
+
+  it('con la configuración antigua sigue enviando texto directo', async () => {
+    const h = makeHandler(tenant({ owner_chat_id: '573009990000' }));
+    h.handleMessage.mockResolvedValue({ reply: 'Listo', orders: [], notices: ['Cancelaron'] });
+    await h.run([message({ messageId: 'wamid.owner2' })]);
+    expect(h.notifyOwner).not.toHaveBeenCalled();
+    expect(h.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({ to: '573009990000', text: 'Cancelaron' }),
+    );
   });
 });

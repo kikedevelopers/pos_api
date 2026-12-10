@@ -31,6 +31,8 @@ import { timeOfDayFromHour } from './internal/greeting';
 import { SELLER_ASSISTANT_NAME } from './internal/seller-prompt';
 import { SELLABLE_SQL } from './internal/sellable-sql';
 import { AgentChatLogService } from './agent-chat-log.service';
+import { WhatsappOutboundService } from './channels/whatsapp/whatsapp-outbound.service';
+import { toWhatsappNumber } from './channels/whatsapp/whatsapp-phone';
 import { SellerSessionStore, type SessionKey } from './internal/session-store';
 import { SalesBotConfigService } from './sales-bot-config.service';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
@@ -85,6 +87,12 @@ export interface RecordFollowUpInput {
   phone: string;
   recalled_product_ids?: number[];
   suggested_product_ids?: number[];
+}
+
+/** Seguimiento que envía el servidor (conexión directa con Meta). */
+export interface SendFollowUpInput extends Omit<RecordFollowUpInput, 'chat_id'> {
+  /** Lo envía la persona desde su teléfono; aquí solo se registra. */
+  opened_externally?: boolean;
 }
 
 export interface FollowUpView {
@@ -148,6 +156,7 @@ export class FollowUpService {
     @InjectRepository(SalesAgentFollowUpEntity)
     private readonly repo: Repository<SalesAgentFollowUpEntity>,
     private readonly chatLog: AgentChatLogService,
+    private readonly outbound: WhatsappOutboundService,
   ) {}
 
   private get config(): SalesBotConfig {
@@ -292,6 +301,46 @@ export class FollowUpService {
   }
 
   /**
+   * Conexión directa con Meta: envía el seguimiento desde el servidor y lo
+   * registra. Con `opened_externally` la persona lo envía desde su teléfono
+   * (fuera de la ventana de 24 h) y aquí solo se registra.
+   */
+  async send(
+    companyId: number,
+    user: { user_id: number; name?: string; lastname?: string },
+    input: SendFollowUpInput,
+  ): Promise<FollowUpView> {
+    await this.loadCustomer(companyId, input.customer_id);
+    const message = normalizeFollowUpMessage(input.message ?? '');
+    if (!message || message.length > FOLLOW_UP_MAX_LENGTH) {
+      throw new BadRequestException('El mensaje del seguimiento no es válido.');
+    }
+    const phone = toWhatsappNumber(input.phone);
+    if (!phone) {
+      throw new BadRequestException('El número del cliente no es válido.');
+    }
+    if (!input.opened_externally) {
+      await this.outbound.sendText(companyId, phone, message);
+    }
+    return this.record(companyId, user, { ...input, message, phone, chat_id: phone }, 'whatsapp');
+  }
+
+  /** ¿Este texto es un seguimiento que registramos hace poco para ese número? */
+  async wasRecentlySent(companyId: number, phone: string, text: string): Promise<boolean> {
+    const recent = await this.repo.find({
+      where: { company_id: String(companyId), phone },
+      order: { created_at: 'DESC' },
+      take: 5,
+    });
+    const wanted = normalizeFollowUpMessage(text);
+    return recent.some(
+      (row) =>
+        row.message === wanted &&
+        Date.now() - row.created_at.getTime() < 86_400_000,
+    );
+  }
+
+  /**
    * Registra un seguimiento YA ENVIADO por el escritorio. Los ids de productos
    * se guardan solo si son del negocio (auditoría, no confianza ciega).
    */
@@ -299,6 +348,7 @@ export class FollowUpService {
     companyId: number,
     user: { user_id: number; name?: string; lastname?: string },
     input: RecordFollowUpInput,
+    channel: 'whatsapp' | 'whatsapp-web' = 'whatsapp-web',
   ): Promise<FollowUpView> {
     const customer = await this.loadCustomer(companyId, input.customer_id);
     const message = normalizeFollowUpMessage(input.message ?? '');
@@ -327,7 +377,7 @@ export class FollowUpService {
       this.repo.create({
         company_id: String(companyId),
         customer_id: customer.id,
-        channel: 'whatsapp-web',
+        channel,
         chat_id: chatId,
         phone,
         message,
@@ -341,7 +391,7 @@ export class FollowUpService {
     // El seguimiento también es parte del chat: se ve en Agente → Chats.
     await this.chatLog.record({
       companyId,
-      channel: 'whatsapp-web',
+      channel,
       chatId,
       author: 'human',
       authorUserId: user.user_id,

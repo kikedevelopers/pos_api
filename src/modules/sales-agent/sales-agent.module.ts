@@ -11,6 +11,13 @@ import { RolesModule } from '@/modules/roles/roles.module';
 
 import { TelegramBotManager } from './channels/telegram/telegram-bot.manager';
 import { WhatsappHandlerService } from './channels/whatsapp/whatsapp-handler.service';
+import {
+  WhatsappConnectionController,
+  WhatsappConnectPageController,
+} from './channels/whatsapp/whatsapp-connection.controller';
+import { WhatsappConnectionService } from './channels/whatsapp/whatsapp-connection.service';
+import { WhatsappOutboundService } from './channels/whatsapp/whatsapp-outbound.service';
+import { WhatsappWindowService } from './channels/whatsapp/whatsapp-window.service';
 import { WhatsappWebhookController } from './channels/whatsapp/whatsapp.controller';
 import { WhatsappWebRelayController } from './channels/whatsapp-web/whatsapp-web-relay.controller';
 import { WhatsappWebRelayService } from './channels/whatsapp-web/whatsapp-web-relay.service';
@@ -89,8 +96,13 @@ import { SalesAgentService } from './seller-agent.service';
     FollowUpController,
     WhatsappWebhookController,
     WhatsappWebRelayController,
+    WhatsappConnectionController,
+    WhatsappConnectPageController,
   ],
   providers: [
+    WhatsappConnectionService,
+    WhatsappOutboundService,
+    WhatsappWindowService,
     SalesAgentService,
     SalesBotConfigService,
     SalesBotSettingsService,

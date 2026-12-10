@@ -14,6 +14,9 @@ import { ProductPhotoReader } from './product-photo-reader.service';
 import { AgentChatLogService, rowsOf } from './agent-chat-log.service';
 import { TelegramClient } from './channels/telegram/telegram.client';
 import { WhatsappClient } from './channels/whatsapp/whatsapp.client';
+import { WhatsappConnectionService } from './channels/whatsapp/whatsapp-connection.service';
+import { WhatsappOutboundService } from './channels/whatsapp/whatsapp-outbound.service';
+import { resolveWhatsappToken } from './channels/whatsapp/whatsapp-token';
 import { SALES_BOT_CHANNELS } from './entities/sales-bot-config.entity';
 import type { MessageAuthor, MessageKind } from './entities/sales-bot-message.entity';
 import type { TakeoverMode } from './entities/sales-bot-takeover.entity';
@@ -194,6 +197,8 @@ export class AgentChatsService {
     private readonly sessions: SellerSessionStore,
     private readonly botConfig: SalesBotConfigService,
     private readonly photos: ProductPhotoReader,
+    private readonly connection: WhatsappConnectionService,
+    private readonly outbound: WhatsappOutboundService,
   ) {}
 
   async list(companyId: number, input: ListAgentChatsInput): Promise<AgentChatsList> {
@@ -271,7 +276,7 @@ export class AgentChatsService {
     }
     return {
       ...row,
-      send_via: conversation.channel === CHAT_CHANNELS.WHATSAPP_WEB ? 'desktop' : 'server',
+      send_via: await this.sendViaOf(companyId, conversation, row.phone),
       orders: await this.ordersOf(companyId, conversation),
     };
   }
@@ -409,10 +414,16 @@ export class AgentChatsService {
 
     if (conversation.channel === CHAT_CHANNELS.WHATSAPP_WEB) {
       if (!input.delivered_externally) {
-        throw new ConflictException({
-          code: 'AGENT_CHAT_SEND_VIA_DESKTOP',
-          message: 'Este chat de WhatsApp se responde desde la app de escritorio conectada.',
-        });
+        // Chat abierto por QR en un negocio que ya conectó directo con Meta.
+        const phone = toSummaryRow(conversation)?.phone;
+        if (phone && (await this.connection.isConnected(companyId))) {
+          await this.outbound.sendText(companyId, phone, text);
+        } else {
+          throw new ConflictException({
+            code: 'AGENT_CHAT_SEND_VIA_DESKTOP',
+            message: 'Este chat de WhatsApp se responde desde la app de escritorio conectada.',
+          });
+        }
       }
     } else {
       const sender = this.senders[conversation.channel];
@@ -482,8 +493,12 @@ export class AgentChatsService {
     text: string,
   ): Promise<void> {
     const config = await this.botConfig.getEntity(companyId, SALES_BOT_CHANNELS.WHATSAPP);
+    if (config?.whatsapp_connected_at) {
+      await this.outbound.sendText(companyId, conversation.chat_id, text);
+      return;
+    }
     const env = this.configService.get<WhatsappConfig>('whatsapp');
-    const token = config?.whatsapp_access_token?.trim() || env?.accessToken;
+    const token = resolveWhatsappToken(config, env);
     const phoneNumberId = config?.whatsapp_phone_number_id?.trim();
     if (!token || !phoneNumberId) {
       throw channelUnavailable();
@@ -497,6 +512,18 @@ export class AgentChatsService {
     if (!sent) {
       throw sendFailed();
     }
+  }
+
+  /** Por dónde sale lo que una persona responde en este chat. */
+  private async sendViaOf(
+    companyId: number,
+    conversation: ConversationRow,
+    phone: string | null,
+  ): Promise<'server' | 'desktop'> {
+    if (conversation.channel !== CHAT_CHANNELS.WHATSAPP_WEB) {
+      return 'server';
+    }
+    return phone && (await this.connection.isConnected(companyId)) ? 'server' : 'desktop';
   }
 
   /** Fábricas de clientes (se sustituyen en las pruebas). */

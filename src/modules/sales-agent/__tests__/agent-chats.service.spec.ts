@@ -1,3 +1,5 @@
+import type { WhatsappConnectionService } from '../channels/whatsapp/whatsapp-connection.service';
+import type { WhatsappOutboundService } from '../channels/whatsapp/whatsapp-outbound.service';
 import type { ProductPhotoReader } from '../product-photo-reader.service';
 import { BadGatewayException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
@@ -99,6 +101,11 @@ const makeService = (options: { conversation?: Row | null; rows?: Row[] } = {}) 
   const telegramSend = jest.spyOn(TelegramClient.prototype, 'sendMessage').mockResolvedValue(true);
   const whatsappSend = jest.spyOn(WhatsappClient.prototype, 'sendText').mockResolvedValue(true);
 
+  const isConnected = jest.fn().mockResolvedValue(false);
+  const connection = { isConnected } as unknown as WhatsappConnectionService;
+  const outboundSend = jest.fn().mockResolvedValue('573001112233');
+  const outbound = { sendText: outboundSend } as unknown as WhatsappOutboundService;
+
   const service = new AgentChatsService(
     dataSource,
     configService,
@@ -107,6 +114,8 @@ const makeService = (options: { conversation?: Row | null; rows?: Row[] } = {}) 
     sessions,
     botConfig,
     photos,
+    connection,
+    outbound,
   );
   const sqlCall = (fragment: string): [string, unknown[]] => {
     const call = query.mock.calls.find(([sql]) => String(sql).includes(fragment)) as
@@ -133,6 +142,8 @@ const makeService = (options: { conversation?: Row | null; rows?: Row[] } = {}) 
     getEntity,
     telegramSend,
     whatsappSend,
+    isConnected,
+    outboundSend,
   };
 };
 
@@ -703,5 +714,63 @@ describe('phoneFromChatId', () => {
     ['900', 'telegram', null],
   ])('%s (%s) → %p', (chatId, channel, expected) => {
     expect(phoneFromChatId(chatId, channel)).toBe(expected);
+  });
+});
+
+describe('AgentChatsService · negocio conectado directo con Meta', () => {
+  const qrChat = conversation({
+    channel: 'whatsapp-web',
+    chat_id: '573001112233@s.whatsapp.net',
+    control_mode: 'manual',
+  });
+
+  it('un chat abierto por QR pasa a responderse desde el servidor', async () => {
+    const h = makeService({ conversation: qrChat });
+    h.isConnected.mockResolvedValue(true);
+    await expect(h.service.findOne(COMPANY, 3)).resolves.toMatchObject({ send_via: 'server' });
+  });
+
+  it('sin conexión directa sigue saliendo por el escritorio', async () => {
+    const h = makeService({ conversation: qrChat });
+    await expect(h.service.findOne(COMPANY, 3)).resolves.toMatchObject({ send_via: 'desktop' });
+  });
+
+  it('un chat con identidad oculta (@lid, sin número) no se puede mandar por Meta', async () => {
+    const h = makeService({
+      conversation: conversation({ channel: 'whatsapp-web', chat_id: '999@lid' }),
+    });
+    h.isConnected.mockResolvedValue(true);
+    await expect(h.service.findOne(COMPANY, 3)).resolves.toMatchObject({ send_via: 'desktop' });
+  });
+
+  it('responde ese chat por Meta al número del cliente y lo registra', async () => {
+    const h = makeService({ conversation: qrChat });
+    h.isConnected.mockResolvedValue(true);
+    h.getState.mockResolvedValue(humanControl);
+    await h.service.send(COMPANY, 3, USER, { text: 'Hola' });
+    expect(h.outboundSend).toHaveBeenCalledWith(COMPANY, '573001112233', 'Hola');
+    expect(h.recordOrThrow).toHaveBeenCalled();
+  });
+
+  it('un chat de la Cloud API conectada usa el envío con ventana de 24 h', async () => {
+    const h = makeService({
+      conversation: conversation({ channel: 'whatsapp', chat_id: '573001112233' }),
+    });
+    h.getState.mockResolvedValue(humanControl);
+    h.getEntity.mockResolvedValue({ whatsapp_connected_at: new Date() });
+    await h.service.send(COMPANY, 3, USER, { text: 'Hola' });
+    expect(h.outboundSend).toHaveBeenCalledWith(COMPANY, '573001112233', 'Hola');
+    expect(h.whatsappSend).not.toHaveBeenCalled();
+  });
+
+  it('con la ventana cerrada propaga el motivo y no registra el mensaje', async () => {
+    const h = makeService({ conversation: qrChat });
+    h.isConnected.mockResolvedValue(true);
+    h.getState.mockResolvedValue(humanControl);
+    h.outboundSend.mockRejectedValue(new Error('WHATSAPP_WINDOW_CLOSED'));
+    await expect(h.service.send(COMPANY, 3, USER, { text: 'Hola' })).rejects.toThrow(
+      'WHATSAPP_WINDOW_CLOSED',
+    );
+    expect(h.recordOrThrow).not.toHaveBeenCalled();
   });
 });

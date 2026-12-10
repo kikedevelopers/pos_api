@@ -105,6 +105,59 @@ export class WhatsappClient {
     });
   }
 
+  /** Envía una plantilla aprobada (única forma fuera de la ventana de 24 h). */
+  async sendTemplate(params: {
+    phoneNumberId: string;
+    to: string;
+    token: string;
+    name: string;
+    language: string;
+    components?: Array<Record<string, unknown>>;
+  }): Promise<boolean> {
+    return this.call(params.phoneNumberId, params.token, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: params.to,
+      type: 'template',
+      template: {
+        name: params.name,
+        language: { code: params.language },
+        ...(params.components ? { components: params.components } : {}),
+      },
+    });
+  }
+
+  /**
+   * Descarga un archivo que envió el cliente (nota de voz). Dos pasos: pedir la
+   * URL temporal y bajarla con el mismo token. `null` si falla o pesa de más.
+   */
+  async downloadMedia(params: {
+    mediaId: string;
+    token: string;
+    maxBytes: number;
+  }): Promise<Buffer | null> {
+    try {
+      const headers = { Authorization: `Bearer ${params.token}` };
+      const meta = await fetch(`${this.base}/${encodeURIComponent(params.mediaId)}`, { headers });
+      if (!meta.ok) {
+        return null;
+      }
+      const info = (await meta.json()) as { url?: string; file_size?: number };
+      if (!info.url || (info.file_size ?? 0) > params.maxBytes) {
+        return null;
+      }
+      const file = await fetch(info.url, { headers });
+      if (!file.ok) {
+        return null;
+      }
+      const data = Buffer.from(await file.arrayBuffer());
+      return data.length > 0 && data.length <= params.maxBytes ? data : null;
+    } catch (error) {
+      this.logger.warn({ err: error }, 'No se pudo descargar un archivo de WhatsApp');
+      return null;
+    }
+  }
+
   /** Marca un mensaje entrante como leído (los dos chulos azules). Best-effort. */
   async markRead(params: {
     phoneNumberId: string;

@@ -132,6 +132,30 @@ export class SalesBotConfigEntity {
   @Column({ type: 'text', nullable: true })
   whatsapp_waba_id!: string | null;
 
+  /**
+   * Conexión con el botón "Conectar WhatsApp" (registro insertado de Meta). Con
+   * `whatsapp_connected_at` el negocio opera 100 % por la Cloud API y el relay
+   * por QR queda en silencio.
+   */
+  @Column({ type: 'timestamptz', nullable: true })
+  whatsapp_connected_at!: Date | null;
+
+  /** Número visible conectado (p. ej. "+57 300 1234567"). */
+  @Column({ type: 'text', nullable: true })
+  whatsapp_display_phone!: string | null;
+
+  /** Nombre verificado del negocio en WhatsApp. */
+  @Column({ type: 'text', nullable: true })
+  whatsapp_verified_name!: string | null;
+
+  /** Vencimiento del token de Meta; `null` = no vence. */
+  @Column({ type: 'timestamptz', nullable: true })
+  whatsapp_token_expires_at!: Date | null;
+
+  /** El número sigue usándose también en la app WhatsApp Business del teléfono. */
+  @Column({ type: 'boolean', default: false })
+  whatsapp_coexistence!: boolean;
+
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;
 
