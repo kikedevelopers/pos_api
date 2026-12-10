@@ -139,6 +139,12 @@ export const validationSchema = Joi.object({
   GEMINI_REQUEST_TIMEOUT_MS: Joi.number().integer().min(5000).max(600000).default(120000),
   GEMINI_MAX_TOOL_ROUNDS: Joi.number().integer().min(0).max(10).default(4),
 
+  // IA con la cuenta del negocio: secreto para cifrar (AES-256-GCM) las API
+  // keys que conectan los negocios. Vacío = no se pueden conectar cuentas (el
+  // resto sigue igual). Mín. 32 caracteres. NO cambiarlo: las llaves guardadas
+  // dejarían de descifrarse y esos negocios volverían a la IA de PlacePOS.
+  AI_KEYS_ENCRYPTION_SECRET: Joi.string().allow('').default(''),
+
   // Place como VENDEDOR en canales de chat (Telegram hoy). Módulo aislado del
   // asistente del dueño. Sin `SALES_BOT_ENABLED=true` + token, el poller no
   // arranca y el módulo queda inerte.
@@ -166,7 +172,11 @@ export const validationSchema = Joi.object({
   INTEGRATIONS_API_KEY_PEPPER: Joi.string().allow('').min(32).default(''),
   INTEGRATIONS_RATE_LIMIT_PER_MINUTE: Joi.number().integer().min(1).max(10000).default(60),
   INTEGRATIONS_MAX_FAILED_AUTH_PER_IP: Joi.number().integer().min(1).max(1000).default(10),
-  INTEGRATIONS_FAILED_AUTH_WINDOW_MS: Joi.number().integer().min(1000).max(86400000).default(900000),
+  INTEGRATIONS_FAILED_AUTH_WINDOW_MS: Joi.number()
+    .integer()
+    .min(1000)
+    .max(86400000)
+    .default(900000),
   INTEGRATIONS_USAGE_RETENTION_DAYS: Joi.number().integer().min(1).max(3650).default(90),
 
   // ---------------------------------------------------------------------------

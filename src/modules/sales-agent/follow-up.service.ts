@@ -169,7 +169,7 @@ export class FollowUpService {
    * atiende WhatsApp, la respuesta del cliente no tendría quién la conteste.
    */
   async availability(companyId: number): Promise<FollowUpAvailability> {
-    if (!this.gemini.isEnabled()) {
+    if (!(await this.gemini.isEnabledFor(companyId))) {
       return { enabled: false, reason: 'agent_not_ready' };
     }
     const whatsapp = await this.botConfig.getEntity(companyId, SALES_BOT_CHANNELS.WHATSAPP);
@@ -184,7 +184,7 @@ export class FollowUpService {
     customerId: number,
     previousDrafts: string[] = [],
   ): Promise<FollowUpDraftResult> {
-    if (!this.gemini.isEnabled()) {
+    if (!(await this.gemini.isEnabledFor(companyId))) {
       throw new BadRequestException({
         code: 'AGENT_NOT_READY',
         message: 'El agente no está disponible en este momento.',
@@ -246,6 +246,7 @@ export class FollowUpService {
     const model = this.gemini.resolveModel(this.config.model);
     let usage = EMPTY_USAGE;
     let rounds = 0;
+    let usedModel = model;
     let correction: string | null = null;
     try {
       // Dos intentos: si el primero se sale del contexto, el segundo recibe la
@@ -254,9 +255,13 @@ export class FollowUpService {
         const result = await this.gemini.streamRound(this.buildRequest(prompt, correction), {
           model,
           onText: () => undefined,
+          company_id: companyId,
         });
         usage = addUsage(usage, result.usage);
         rounds += 1;
+        if (result.provider_model) {
+          usedModel = result.provider_model;
+        }
         if (result.error) {
           correction = null;
           continue;
@@ -281,7 +286,13 @@ export class FollowUpService {
         correction = parsed.reason;
       }
     } finally {
-      await this.access.recordUsage({ companyId, kind: 'sales_agent', model, usage, rounds });
+      await this.access.recordUsage({
+        companyId,
+        kind: 'sales_agent',
+        model: usedModel,
+        usage,
+        rounds,
+      });
     }
 
     return {

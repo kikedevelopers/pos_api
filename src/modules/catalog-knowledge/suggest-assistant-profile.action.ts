@@ -38,7 +38,7 @@ export class SuggestAssistantProfileAction {
   ) {}
 
   async execute(companyId: number, productId: number): Promise<ProfileSuggestion> {
-    if (!this.gemini.isEnabled()) {
+    if (!(await this.gemini.isEnabledFor(companyId))) {
       throw new ServiceUnavailableException('La IA no está disponible en este momento.');
     }
     const rows = await this.dataSource.query<ProductContextRow[]>(
@@ -90,12 +90,16 @@ export class SuggestAssistantProfileAction {
       },
     };
     const model = this.gemini.resolveModel();
-    const result = await this.gemini.streamRound(body, { model, onText: () => undefined });
+    const result = await this.gemini.streamRound(body, {
+      model,
+      onText: () => undefined,
+      company_id: companyId,
+    });
     // Suma a la IA de la cuenta (es parte del asistente de ventas).
     await this.access.recordUsage({
       companyId,
       kind: 'catalog_suggest',
-      model,
+      model: result.provider_model ?? model,
       usage: result.usage,
       rounds: 1,
     });

@@ -86,7 +86,7 @@ describe('Place · créditos diarios y consumo (e2e pos_db)', () => {
       for (let i = 0; i < 4; i += 1) {
         results.push(await credits.reserve(cid));
       }
-      expect(results.map((r) => r?.status.remaining ?? null)).toEqual([2, 1, 0, null]);
+      expect(results.map((r) => r?.status?.remaining ?? null)).toEqual([2, 1, 0, null]);
       expect(await credits.status(cid)).toEqual({ daily_limit: 3, used_today: 3, remaining: 0 });
     });
 

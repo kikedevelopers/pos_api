@@ -115,7 +115,7 @@ export class StreamAiChatAction {
   ): Promise<void> {
     const config = this.configService.getOrThrow<AiConfig>('ai');
 
-    if (!this.geminiClient.isEnabled()) {
+    if (!(await this.geminiClient.isEnabledFor(companyId))) {
       emit({
         type: 'error',
         message: 'PlacePOS IA no está configurada en el servidor. Contacta al administrador.',
@@ -196,6 +196,7 @@ export class StreamAiChatAction {
 
       const result = await this.geminiClient.streamRound(roundBody, {
         model: resolvedModel,
+        company_id: companyId,
         signal,
         onText: (text) => {
           emittedText += text.length;
@@ -205,6 +206,9 @@ export class StreamAiChatAction {
 
       tracker.rounds += 1;
       tracker.usage = addUsage(tracker.usage, result.usage);
+      if (result.provider_model) {
+        tracker.model = result.provider_model;
+      }
 
       if (signal.aborted) {
         return;

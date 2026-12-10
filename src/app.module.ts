@@ -27,6 +27,7 @@ import { AppSettingsModule } from './modules/app-settings/app-settings.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { AgreementsModule } from './modules/agreements/agreements.module';
 import { AiModule } from './modules/ai/ai.module';
+import { AiProvidersModule } from './modules/ai-providers/ai-providers.module';
 import { BackupModule } from './modules/backup/backup.module';
 import { BackupRestoreModule } from './modules/backup-restore/backup-restore.module';
 import { BillingModule } from './modules/billing/billing.module';
@@ -293,6 +294,7 @@ import { WalletsModule } from './modules/wallets/wallets.module';
     PosDataModule,
     // PlacePOS IA — chat con Gemini + herramientas de solo lectura sobre la
     // base del tenant. Cloud-only: no tiene gemelo en el Express de placepos.
+    AiProvidersModule,
     AiModule,
     // Fase 12 — Backup stub (paridad de contrato; siempre 503).
     BackupModule,

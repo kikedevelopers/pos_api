@@ -184,7 +184,7 @@ export class SalesAgentService {
     turns: ChatTurn[],
     options: SellerMessageOptions = {},
   ): Promise<SellerReply> {
-    if (!this.gemini.isEnabled()) {
+    if (!(await this.gemini.isEnabledFor(context.companyId))) {
       return { reply: FALLBACK_REPLY, orders: [] };
     }
 
@@ -252,7 +252,7 @@ export class SalesAgentService {
         },
       };
       const model = this.gemini.resolveModel(this.config.model);
-      const result = await this.streamRoundWithRetry(body, model);
+      const result = await this.streamRoundWithRetry(body, model, { companyId: audio.companyId });
       await this.access.recordUsage({
         companyId: audio.companyId,
         kind: 'sales_agent_audio',
@@ -327,11 +327,11 @@ export class SalesAgentService {
     };
     const model = this.gemini.resolveModel(this.config.model);
     try {
-      const result = await this.streamRoundWithRetry(body, model);
+      const result = await this.streamRoundWithRetry(body, model, { companyId });
       await this.access.recordUsage({
         companyId,
         kind: 'sales_agent',
-        model,
+        model: result.provider_model ?? model,
         usage: result.usage,
         rounds: 1,
       });
@@ -440,6 +440,8 @@ export class SalesAgentService {
     // Consumo del mensaje: SUMA de todas sus rondas; suma a la IA de la cuenta.
     let usage = EMPTY_USAGE;
     let rounds = 0;
+    // Modelo que respondió (la cuenta propia del negocio, si la conectó).
+    let usedModel = model;
 
     try {
       for (let round = 0; round <= config.maxToolRounds; round += 1) {
@@ -454,9 +456,16 @@ export class SalesAgentService {
 
         throwIfAborted(signal);
         const result = await watch.round(() =>
-          this.streamRoundWithRetry(roundBody, model, { signal, deadline }),
+          this.streamRoundWithRetry(roundBody, model, {
+            signal,
+            deadline,
+            companyId: context.companyId,
+          }),
         );
         usage = addUsage(usage, result.usage);
+        if (result.provider_model) {
+          usedModel = result.provider_model;
+        }
         rounds += 1;
 
         if (result.error) {
@@ -542,7 +551,7 @@ export class SalesAgentService {
       await this.access.recordUsage({
         companyId: context.companyId,
         kind: 'sales_agent',
-        model,
+        model: usedModel,
         usage,
         rounds,
         latencyMs: timing.total_ms,
@@ -560,9 +569,9 @@ export class SalesAgentService {
   private async streamRoundWithRetry(
     body: Parameters<GeminiClient['streamRound']>[0],
     model: string,
-    limits: { signal?: AbortSignal; deadline?: number } = {},
+    limits: { signal?: AbortSignal; deadline?: number; companyId?: number } = {},
   ): Promise<Awaited<ReturnType<GeminiClient['streamRound']>>> {
-    const { signal, deadline } = limits;
+    const { signal, deadline, companyId } = limits;
     let last: Awaited<ReturnType<GeminiClient['streamRound']>> = {
       text: '',
       parts: [],
@@ -585,6 +594,7 @@ export class SalesAgentService {
           model,
           onText: () => undefined,
           signal: roundSignal,
+          company_id: companyId,
         });
       } finally {
         clearTimeout(handle);

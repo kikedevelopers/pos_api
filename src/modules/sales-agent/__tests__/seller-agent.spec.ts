@@ -69,6 +69,8 @@ const makeService = (): Harness => {
   const isEnabled = jest.fn().mockReturnValue(true);
   const gemini = {
     isEnabled,
+    // Sin cuenta propia del negocio: igual que `isEnabled` (IA de PlacePOS).
+    isEnabledFor: jest.fn(async () => isEnabled() as boolean),
     resolveModel: (m?: string) => m ?? 'gemini-flash-latest',
     streamRound,
   } as unknown as GeminiClient;

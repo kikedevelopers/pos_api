@@ -38,6 +38,7 @@ const build = (
   } as unknown as ResolveAiActorAction;
   const geminiClient = {
     isEnabled: () => enabled,
+    isEnabledFor: async () => enabled,
     resolveModel: () => 'gemini-flash-lite-latest',
     streamRound,
   } as unknown as GeminiClient;
