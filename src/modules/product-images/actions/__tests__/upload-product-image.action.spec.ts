@@ -315,3 +315,22 @@ describe('UploadProductImageAction · rechazos', () => {
     ).rejects.toThrow(NotFoundException);
   });
 });
+
+describe('UploadProductImageAction · reemplazar una URL externa', () => {
+  it('sube el archivo y NO intenta borrar la URL anterior del bucket', async () => {
+    const h = await buildHarness({
+      product: { ...ACTIVE_PRODUCT, image: 'https://example.com/vieja.jpg' },
+    });
+
+    const result = await h.action.execute({
+      productId: 10,
+      companyId: COMPANY_ID,
+      file: { buffer: jpeg(), mimetype: 'image/jpeg' },
+      actor: ACTOR,
+    });
+
+    expect(result.image).toMatch(/^inventory_items\/42\/10-/);
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.cache.invalidate).not.toHaveBeenCalled();
+  });
+});

@@ -146,7 +146,8 @@ en el bucket disfrazado de `image/png`.
 |---|---|---|
 | `GET` | `/inventory/image-settings` | Límites reales del servidor (peso, formatos, dimensiones sugeridas) y si hay almacenamiento configurado. |
 | `POST` | `/inventory/:id/image` | Sube o reemplaza la imagen. Multipart, campo `image`. |
-| `POST` | `/inventory/:id/image/remove` | Quita la imagen y la borra del bucket. Idempotente. |
+| `PUT` | `/inventory/:id/image/url` | Usa una **URL externa** como imagen (body `{ url }`). No sube nada al bucket. |
+| `POST` | `/inventory/:id/image/remove` | Quita la imagen (si estaba subida, la borra del bucket). Idempotente. |
 
 `GET /inventory`, `GET /inventory/:id` y `GET /pos-data/items` devuelven además
 `image` (ruta) e `image_url` (URL firmada, `null` si no hay imagen o si la firma
@@ -156,7 +157,22 @@ Autorización: `owner | manager` + permiso `canAccessInventory`, igual que crear
 editar productos. Un producto **archivado** no admite cambio de imagen (422): su
 foto ya está en cuenta regresiva.
 
-Códigos de error: `MISSING_IMAGE` (400), `INVALID_IMAGE_FORMAT` (400),
+### Imagen por enlace (URL externa)
+
+`products.image` guarda una ruta del bucket **o** una URL `http(s)://…` (una ruta
+de GCS nunca empieza por `http`; ver `internal/external-image-url.ts`). Con URL:
+
+- No se sube ni se firma nada: `image_url` es la misma URL y el cliente la pinta
+  directo. Si el dueño la baja de su sitio, se ve el enlace roto.
+- El servidor no la descarga (sin SSRF). Por eso los bots de Telegram/WhatsApp
+  Cloud, que envían los bytes, no mandan foto de un producto con enlace.
+- Nunca se borra nada del bucket por una URL: quitar, reemplazar, archivar y
+  purgar la ignoran. Duplicar/clonar copian el enlace (no hay archivo que copiar).
+- Los enlaces de compartir de Google Drive se reescriben a
+  `https://lh3.googleusercontent.com/d/<id>` (la forma `drive.google.com/uc?export=view` redirige a un host con `Cross-Origin-Resource-Policy: same-site` y el `<img>` la bloquea); iCloud/OneDrive se guardan
+  tal cual.
+
+Códigos de error: `INVALID_IMAGE_URL` (400), `MISSING_IMAGE` (400), `INVALID_IMAGE_FORMAT` (400),
 `IMAGE_TOO_LARGE` (413), `PRODUCT_ARCHIVED` (422),
 `IMAGE_STORAGE_UNAVAILABLE` (503).
 

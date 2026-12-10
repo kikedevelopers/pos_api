@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { isExternalImageUrl } from '@/modules/product-images/internal/external-image-url';
 import { ProductImageStorageService } from '@/modules/product-images/product-image-storage.service';
 import { ProductImagesService } from '@/modules/product-images/product-images.service';
 
@@ -45,6 +46,11 @@ export class ProductPhotoReader {
 
   /** Bytes de la foto, o `null` si no se puede leer (o pesa demasiado). */
   async read(path: string): Promise<ChatPhotoFile | null> {
+    // Foto por enlace externo: el servidor no la descarga (sin SSRF); el canal
+    // cae a su alternativa sin foto.
+    if (isExternalImageUrl(path)) {
+      return null;
+    }
     try {
       const stream = this.storage.createReadStream(path);
       const chunks: Buffer[] = [];

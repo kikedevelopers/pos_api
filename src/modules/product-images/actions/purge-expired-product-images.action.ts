@@ -51,6 +51,7 @@ export class PurgeExpiredProductImagesAction {
       .createQueryBuilder('p')
       .select(['p.id', 'p.company_id', 'p.image'])
       .where('p.image IS NOT NULL')
+      .andWhere("p.image NOT LIKE 'http%'")
       .andWhere('p.image_purge_at IS NOT NULL')
       .andWhere('p.image_purge_at <= :now', { now })
       .orderBy('p.image_purge_at', 'ASC')

@@ -9,6 +9,7 @@ import { DataSource } from 'typeorm';
 import { Product } from '@/modules/products/entities/product.entity';
 
 import { ImageProxySigner } from '../image-proxy-signer.service';
+import { isExternalImageUrl } from '../internal/external-image-url';
 import { buildImageObjectName, isObjectOwnedByCompany } from '../internal/image-object-name';
 import { validateImageFile, type UploadedImageFile } from '../internal/image-file';
 import { ProductImageStorageService } from '../product-image-storage.service';
@@ -115,7 +116,8 @@ export class UploadProductImageAction {
       );
     });
 
-    if (previousObject && previousObject !== objectName) {
+    // Si lo anterior era una URL externa no hay nada que borrar del bucket.
+    if (previousObject && previousObject !== objectName && !isExternalImageUrl(previousObject)) {
       this.cache.invalidate(previousObject);
       if (isObjectOwnedByCompany(previousObject, this.storage.prefix, companyId)) {
         await this.storage.remove(previousObject);

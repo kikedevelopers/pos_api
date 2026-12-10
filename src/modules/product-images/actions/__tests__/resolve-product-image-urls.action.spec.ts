@@ -188,3 +188,44 @@ describe('ResolveProductImageUrlsAction · aislamiento entre negocios', () => {
     expect(h.buildUrl).not.toHaveBeenCalled();
   });
 });
+
+describe('ResolveProductImageUrlsAction · URLs externas', () => {
+  const EXT = 'https://example.com/foto.jpg';
+
+  it('devuelve la URL externa tal cual, sin firmar ni cachear', async () => {
+    const h = await buildHarness();
+
+    const urls = await h.action.execute([EXT], COMPANY_ID);
+
+    expect(urls.get(EXT)).toBe(EXT);
+    expect(h.buildUrl).not.toHaveBeenCalled();
+  });
+
+  it('mezcla rutas del bucket (firmadas) y URLs externas (tal cual)', async () => {
+    const h = await buildHarness();
+
+    const urls = await h.action.execute([IMG_A, EXT, null, EXT], COMPANY_ID);
+
+    expect(urls.get(IMG_A)).toBe(proxyUrl(IMG_A));
+    expect(urls.get(EXT)).toBe(EXT);
+    expect(urls.size).toBe(2);
+  });
+
+  it('la URL externa se resuelve aunque el bucket no esté configurado', async () => {
+    const h = await buildHarness({ isConfigured: false });
+
+    const urls = await h.action.execute([EXT, IMG_A], COMPANY_ID);
+
+    expect(urls.get(EXT)).toBe(EXT);
+    expect(urls.has(IMG_A)).toBe(false);
+  });
+
+  it('una ruta ajena se descarta pero la URL externa se conserva', async () => {
+    const h = await buildHarness();
+
+    const urls = await h.action.execute(['inventory_items/99/1-x.jpg', EXT], COMPANY_ID);
+
+    expect(urls.size).toBe(1);
+    expect(urls.get(EXT)).toBe(EXT);
+  });
+});

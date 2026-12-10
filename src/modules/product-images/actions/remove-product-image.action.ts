@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 
 import { Product } from '@/modules/products/entities/product.entity';
 
+import { isExternalImageUrl } from '../internal/external-image-url';
 import { isObjectOwnedByCompany } from '../internal/image-object-name';
 import { ProductImageStorageService } from '../product-image-storage.service';
 import { ProductImageUrlCache } from '../product-image-url.cache';
@@ -63,6 +64,12 @@ export class RemoveProductImageAction {
         },
       );
     });
+
+    // Una URL externa no es nuestra: solo se despunta la fila, sin tocar el bucket.
+    if (isExternalImageUrl(objectName)) {
+      this.logger.log({ event: 'product_image.url_removed', companyId, productId });
+      return { product_id: productId, removed: true };
+    }
 
     this.cache.invalidate(objectName);
     if (isObjectOwnedByCompany(objectName, this.storage.prefix, companyId)) {

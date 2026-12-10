@@ -1,5 +1,5 @@
 import { Test, type TestingModule } from '@nestjs/testing';
-import { In, IsNull, Not, type EntityManager } from 'typeorm';
+import { And, In, IsNull, Like, Not, type EntityManager } from 'typeorm';
 
 import { Product } from '@/modules/products/entities/product.entity';
 
@@ -7,6 +7,7 @@ import { CopyProductImageAction } from '../actions/copy-product-image.action';
 import { PurgeExpiredProductImagesAction } from '../actions/purge-expired-product-images.action';
 import { RemoveProductImageAction } from '../actions/remove-product-image.action';
 import { ResolveProductImageUrlsAction } from '../actions/resolve-product-image-urls.action';
+import { SetProductImageUrlAction } from '../actions/set-product-image-url.action';
 import { UploadProductImageAction } from '../actions/upload-product-image.action';
 import { UploadStandaloneImageAction } from '../actions/upload-standalone-image.action';
 import { ProductImageStorageService } from '../product-image-storage.service';
@@ -58,6 +59,7 @@ async function buildHarness(options: { maxSizeBytes?: number; isConfigured?: boo
       { provide: UploadProductImageAction, useValue: { execute: jest.fn() } },
       { provide: UploadStandaloneImageAction, useValue: { execute: jest.fn() } },
       { provide: RemoveProductImageAction, useValue: { execute: jest.fn() } },
+      { provide: SetProductImageUrlAction, useValue: { execute: jest.fn() } },
       { provide: ResolveProductImageUrlsAction, useValue: { execute: jest.fn() } },
       { provide: CopyProductImageAction, useValue: { execute: jest.fn(), executeMany: jest.fn() } },
       { provide: PurgeExpiredProductImagesAction, useValue: { execute: jest.fn() } },
@@ -142,8 +144,16 @@ describe('ProductImagesService · markArchivedForPurge', () => {
     expect(h.updates()[0].criteria).toEqual({
       id: In(['10', '11']),
       company_id: '42',
-      image: Not(IsNull()),
+      image: And(Not(IsNull()), Not(Like('http%'))),
     });
+  });
+
+  it('las URLs externas no se programan para purga (no ocupan bucket)', async () => {
+    const h = await buildHarness();
+
+    await h.service.markArchivedForPurge(h.manager, 42, [10]);
+
+    expect(JSON.stringify(h.updates()[0].criteria)).toContain('http%');
   });
 
   it('filtra por company: nunca marca productos de otro tenant', async () => {

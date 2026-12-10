@@ -35,6 +35,7 @@ import {
   ProductImageResponseDto,
   ProductImageSettingsResponseDto,
   RemoveProductImageResponseDto,
+  SetProductImageUrlDto,
 } from '@/modules/product-images/dto/product-image-response.dto';
 import { ProductImagesService } from '@/modules/product-images/product-images.service';
 
@@ -363,6 +364,39 @@ export class ProductsController {
       productId: id,
       companyId,
       file,
+      actor: {
+        id: currentUser.user_id,
+        fullName: `${currentUser.name} ${currentUser.lastname}`.trim(),
+      },
+    });
+  }
+
+  /**
+   * `PUT /inventory/:id/image/url` — Usa una URL externa como imagen del item
+   * (Google, Drive, iCloud, OneDrive, cualquier sitio). No sube nada al bucket:
+   * la URL se guarda tal cual y el cliente la pinta directamente.
+   */
+  @Put(':id/image/url')
+  @Roles('owner', 'manager')
+  @RequirePermission('canAccessInventory')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Usar una URL externa como imagen de un item del inventario' })
+  @ApiParam({ name: 'id', type: 'integer', example: 1 })
+  @ApiBody({ type: SetProductImageUrlDto })
+  @ApiResponse({ status: HttpStatus.OK, type: ProductImageResponseDto })
+  @ApiResponse({ status: HttpStatus.BAD_REQUEST, description: 'Enlace inválido' })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'Producto no encontrado' })
+  @ApiResponse({ status: HttpStatus.UNPROCESSABLE_ENTITY, description: 'Producto archivado' })
+  async setImageUrl(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: SetProductImageUrlDto,
+    @CurrentCompany() companyId: number,
+    @CurrentUser() currentUser: AuthUser,
+  ): Promise<ProductImageResponseDto> {
+    return this.productImagesService.setUrl({
+      productId: id,
+      companyId,
+      url: body.url,
       actor: {
         id: currentUser.user_id,
         fullName: `${currentUser.name} ${currentUser.lastname}`.trim(),
