@@ -215,3 +215,45 @@ describe('CopyProductImageAction · lote (clonar a sucursal)', () => {
     expect(copied).toBe(0);
   });
 });
+
+describe('CopyProductImageAction · URL externa', () => {
+  const EXT = 'https://example.com/foto.jpg';
+
+  it('no copia ningún objeto: apunta el duplicado al mismo enlace', async () => {
+    const h = await buildHarness();
+
+    const result = await h.action.execute({
+      sourceImage: EXT,
+      targetProductId: 100,
+      targetCompanyId: 42,
+    });
+
+    expect(result).toBe(EXT);
+    expect(h.copy).not.toHaveBeenCalled();
+    expect(h.updates()[0].patch).toEqual({ image: EXT });
+  });
+
+  it('funciona aunque el bucket no esté configurado', async () => {
+    const h = await buildHarness({ isConfigured: false });
+
+    await expect(
+      h.action.execute({ sourceImage: EXT, targetProductId: 100, targetCompanyId: 42 }),
+    ).resolves.toBe(EXT);
+  });
+
+  it('en lote cuenta también las URLs externas, sin llamar al bucket', async () => {
+    const h = await buildHarness({ isConfigured: false });
+
+    const copied = await h.action.executeMany(
+      [
+        { sourceImage: EXT, targetProductId: 1 },
+        { sourceImage: 'inventory_items/42/7-a.jpg', targetProductId: 2 },
+        { sourceImage: null, targetProductId: 3 },
+      ],
+      42,
+    );
+
+    expect(copied).toBe(1);
+    expect(h.copy).not.toHaveBeenCalled();
+  });
+});

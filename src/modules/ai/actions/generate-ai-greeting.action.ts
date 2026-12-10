@@ -83,7 +83,7 @@ export class GenerateAiGreetingAction {
     };
     const fallback: AiGreeting = { text: buildFallbackGreeting(context), source: 'fallback' };
 
-    if (!this.geminiClient.isEnabled() || !allowAi) {
+    if (!allowAi || !(await this.geminiClient.isEnabledFor(companyId))) {
       return fallback;
     }
 
@@ -109,13 +109,14 @@ export class GenerateAiGreetingAction {
         model,
         // El saludo no se transmite token a token: se entrega entero.
         onText: () => undefined,
+        company_id: who.companyId,
       });
       // El saludo también consume tokens: va al registro de consumo.
       await this.credits.recordUsage({
         company_id: who.companyId,
         user_id: who.userId ?? null,
         kind: 'greeting',
-        model,
+        model: result.provider_model ?? model,
         usage: result.usage ?? EMPTY_USAGE,
         rounds: 1,
       });

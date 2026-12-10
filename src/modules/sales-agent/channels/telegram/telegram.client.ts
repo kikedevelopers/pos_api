@@ -4,6 +4,8 @@ import { Logger } from '@nestjs/common';
 export interface TelegramIncomingMessage {
   updateId: number;
   chatId: string;
+  /** Id del mensaje dentro del chat (evita registrarlo dos veces en el historial). */
+  messageId?: number;
   text: string;
   /** Nombre visible del remitente (first_name + last_name o @username). */
   senderName?: string;
@@ -52,6 +54,7 @@ interface TelegramApiResponse<T> {
 }
 
 interface RawMessage {
+  message_id?: number;
   chat?: { id?: number | string };
   text?: string;
   from?: { id?: number | string; first_name?: string; last_name?: string; username?: string };
@@ -79,6 +82,9 @@ interface RawUpdate {
  * vendedor: recibir mensajes (long-polling) y responder texto. El token vive
  * solo aquí (se inyecta desde la config del servidor).
  */
+/** Pie máximo de una foto en Telegram. */
+export const TELEGRAM_CAPTION_MAX_LENGTH = 1024;
+
 export class TelegramClient {
   private readonly logger = new Logger(TelegramClient.name);
   private readonly base: string;
@@ -151,14 +157,62 @@ export class TelegramClient {
   /**
    * Envía un mensaje de texto. Trocea si excede el límite de Telegram (4096).
    * Con `businessConnectionId` responde en nombre de la cuenta Business.
+   * Devuelve `true` si Telegram aceptó todas las partes.
    */
-  async sendMessage(chatId: string, text: string, businessConnectionId?: string): Promise<void> {
+  async sendMessage(chatId: string, text: string, businessConnectionId?: string): Promise<boolean> {
+    let allOk = true;
     for (const chunk of chunkText(text, 4000)) {
-      await this.call('sendMessage', {
+      const sent = await this.call('sendMessage', {
         chat_id: chatId,
         text: chunk,
         ...(businessConnectionId ? { business_connection_id: businessConnectionId } : {}),
       });
+      if (sent === null) {
+        allOk = false;
+      }
+    }
+    return allOk;
+  }
+
+  /**
+   * Envía una foto (bytes, multipart) con un pie opcional. Con
+   * `businessConnectionId` responde en nombre de la cuenta Business. Devuelve
+   * `true` si Telegram la aceptó.
+   */
+  async sendPhoto(params: {
+    chatId: string;
+    photo: { data: Buffer; mimeType: string; filename: string };
+    caption?: string | null;
+    businessConnectionId?: string;
+  }): Promise<boolean> {
+    try {
+      const form = new FormData();
+      form.append('chat_id', params.chatId);
+      form.append(
+        'photo',
+        new Blob([new Uint8Array(params.photo.data)], { type: params.photo.mimeType }),
+        params.photo.filename,
+      );
+      const caption = params.caption?.trim();
+      if (caption) {
+        form.append('caption', caption.slice(0, TELEGRAM_CAPTION_MAX_LENGTH));
+      }
+      if (params.businessConnectionId) {
+        form.append('business_connection_id', params.businessConnectionId);
+      }
+      const response = await fetch(`${this.base}/sendPhoto`, { method: 'POST', body: form });
+      const data = (await response.json()) as TelegramApiResponse<unknown>;
+      if (!data.ok) {
+        this.logger.warn(
+          { method: 'sendPhoto', code: data.error_code, description: data.description },
+          'Telegram respondió con error',
+        );
+        return false;
+      }
+      return true;
+    } catch (error) {
+      this.logger.error({ err: error, method: 'sendPhoto' }, 'Fallo de red hablando con Telegram');
+      return false;
     }
   }
 
@@ -216,6 +270,7 @@ const parseUpdate = (update: RawUpdate): TelegramIncomingMessage => {
   const base: TelegramIncomingMessage = {
     updateId: update.update_id,
     chatId: chatId === undefined || chatId === null ? '' : String(chatId),
+    ...(typeof message?.message_id === 'number' ? { messageId: message.message_id } : {}),
     text,
     ...(voice ? { voice } : {}),
   };

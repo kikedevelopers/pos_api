@@ -1,7 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { AiConfig } from '@/config/ai.config';
+import {
+  AI_PROVIDER_RUNNER,
+  AiProviderConnectionsService,
+} from '@/modules/ai-providers/ai-provider-connections.service';
+import { describeProviderFailure } from '@/modules/ai-providers/internal/provider-errors';
+import type {
+  ProviderRunner,
+  TenantAiCredentials,
+} from '@/modules/ai-providers/internal/provider-runner';
+import { hasGoogleOnlyParts } from '@/modules/ai-providers/internal/translate-common';
 
 import {
   describeHttpFailure,
@@ -31,6 +41,11 @@ export interface GeminiRoundResult {
   error?: string;
   /** Tokens de la ronda (la última trama de Gemini trae el total). */
   usage?: GeminiUsage;
+  /**
+   * `proveedor/modelo` que respondió cuando fue la cuenta PROPIA del negocio
+   * (p. ej. `openai/gpt-5-mini`). Ausente = IA de PlacePOS.
+   */
+  provider_model?: string;
 }
 
 /** Pausa antes del único reintento de un fallo transitorio. */
@@ -42,6 +57,18 @@ export interface GeminiRoundOptions {
   onText: (text: string) => void;
   /** Aborta si el cliente cierra la conexión. */
   signal?: AbortSignal;
+  /**
+   * Negocio que consume. Si conectó su propia cuenta de IA, la ronda va con SU
+   * llave (Gemini, OpenAI o Claude). Sin él, o sin cuenta propia: IA de
+   * PlacePOS, exactamente como siempre.
+   */
+  company_id?: number;
+}
+
+/** Ronda de Gemini con el status HTTP del fallo, si lo hubo. */
+interface GeminiRawRound {
+  result: GeminiRoundResult;
+  failedStatus?: number;
 }
 
 /**
@@ -53,7 +80,11 @@ export interface GeminiRoundOptions {
 export class GeminiClient {
   private readonly logger = new Logger(GeminiClient.name);
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() private readonly connections?: AiProviderConnectionsService,
+    @Optional() @Inject(AI_PROVIDER_RUNNER) private readonly runner?: ProviderRunner,
+  ) {}
 
   private get config(): AiConfig {
     return this.configService.getOrThrow<AiConfig>('ai');
@@ -62,6 +93,29 @@ export class GeminiClient {
   /** `false` cuando el servidor no tiene llave configurada. */
   isEnabled(): boolean {
     return this.config.apiKey.length > 0;
+  }
+
+  /** Hay IA para el negocio: la de PlacePOS o su propia cuenta conectada. */
+  async isEnabledFor(company_id: number): Promise<boolean> {
+    if (this.isEnabled()) {
+      return true;
+    }
+    return (await this.connections?.usesOwnAccount(company_id)) ?? false;
+  }
+
+  /**
+   * Cuenta propia del negocio para ESTA ronda, o `null` (= IA de PlacePOS).
+   * Los archivos y audios siempre van por la IA de PlacePOS: viven en el Files
+   * API de Google de la plataforma y solo Gemini los sabe leer.
+   */
+  private async tenantFor(
+    company_id: number | undefined,
+    body: GeminiRequestBody,
+  ): Promise<TenantAiCredentials | null> {
+    if (!company_id || !this.connections || hasGoogleOnlyParts(body)) {
+      return null;
+    }
+    return this.connections.resolve(company_id);
   }
 
   resolveModel(requested?: string): string {
@@ -83,10 +137,73 @@ export class GeminiClient {
 
   async streamRound(
     body: GeminiRequestBody,
-    { model, onText, signal }: GeminiRoundOptions,
+    options: GeminiRoundOptions,
   ): Promise<GeminiRoundResult> {
+    const tenant = await this.tenantFor(options.company_id, body);
+    if (!tenant) {
+      return (await this.geminiRound(body, options, this.config.apiKey)).result;
+    }
+    return this.tenantRound(tenant, body, options);
+  }
+
+  /** Ronda con la cuenta propia del negocio. Nunca lanza. */
+  private async tenantRound(
+    tenant: TenantAiCredentials,
+    body: GeminiRequestBody,
+    options: GeminiRoundOptions,
+  ): Promise<GeminiRoundResult> {
+    const provider_model = `${tenant.provider}/${tenant.model}`;
+    let result: GeminiRoundResult;
+    let failure: ReturnType<typeof describeProviderFailure> | undefined;
+
+    if (tenant.provider === 'gemini') {
+      // El presupuesto de razonamiento es del modelo que pidió el proceso; con
+      // otro modelo (p. ej. Pro, que no acepta 0) se deja el del modelo.
+      const generationConfig = { ...body.generationConfig } as Record<string, unknown>;
+      if (tenant.model !== options.model) {
+        delete generationConfig.thinkingConfig;
+      }
+      const raw = await this.geminiRound(
+        { ...body, generationConfig: generationConfig as GeminiRequestBody['generationConfig'] },
+        { ...options, model: tenant.model },
+        tenant.api_key,
+      );
+      result = raw.result;
+      if (raw.failedStatus !== undefined) {
+        failure = describeProviderFailure('gemini', { status: raw.failedStatus }, tenant.model);
+        result = { ...result, error: failure.message };
+      }
+    } else if (this.runner) {
+      const outcome = await this.runner.run(tenant, body, {
+        onText: options.onText,
+        signal: options.signal,
+        timeoutMs: this.config.requestTimeoutMs,
+      });
+      result = outcome.result;
+      failure = outcome.failure;
+    } else {
+      return (await this.geminiRound(body, options, this.config.apiKey)).result;
+    }
+
+    if (failure) {
+      this.logger.warn(
+        { companyId: tenant.company_id, provider: tenant.provider, kind: failure.kind },
+        'La cuenta de IA del negocio falló',
+      );
+      void this.connections?.reportFailure(tenant.company_id, failure);
+    } else if (!result.error) {
+      void this.connections?.reportSuccess(tenant.company_id);
+    }
+    return { ...result, provider_model };
+  }
+
+  private async geminiRound(
+    body: GeminiRequestBody,
+    { model, onText, signal }: GeminiRoundOptions,
+    apiKey: string,
+  ): Promise<GeminiRawRound> {
     const config = this.config;
-    const url = buildStreamUrl(config.baseUrl, model, config.apiKey);
+    const url = buildStreamUrl(config.baseUrl, model, apiKey);
 
     const controller = new AbortController();
     const abortOuter = (): void => controller.abort();
@@ -102,7 +219,7 @@ export class GeminiClient {
       let response: Response | null = null;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (signal?.aborted) {
-          return accumulated;
+          return { result: accumulated };
         }
 
         const current = await fetch(url, {
@@ -131,13 +248,16 @@ export class GeminiClient {
         );
 
         if (!retriable) {
-          return { ...accumulated, error: describeHttpFailure(current.status, rawBody) };
+          return {
+            result: { ...accumulated, error: describeHttpFailure(current.status, rawBody) },
+            failedStatus: current.status,
+          };
         }
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
       }
 
       if (!response?.body) {
-        return { ...accumulated, error: describeHttpFailure(502) };
+        return { result: { ...accumulated, error: describeHttpFailure(502) } };
       }
 
       const reader = response.body.getReader();
@@ -211,14 +331,14 @@ export class GeminiClient {
         }
       }
 
-      return accumulated;
+      return { result: accumulated };
     } catch (error) {
       // Aborto pedido por el cliente: no es un error que haya que reportar.
       if (signal?.aborted) {
-        return accumulated;
+        return { result: accumulated };
       }
       this.logger.error({ err: error, model }, 'Fallo de transporte hablando con Gemini');
-      return { ...accumulated, error: describeTransportFailure(error) };
+      return { result: { ...accumulated, error: describeTransportFailure(error) } };
     } finally {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', abortOuter);

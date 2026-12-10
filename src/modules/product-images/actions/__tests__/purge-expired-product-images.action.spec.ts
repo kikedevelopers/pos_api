@@ -155,3 +155,13 @@ describe('PurgeExpiredProductImagesAction', () => {
     expect(h.updates()[0].criteria).toEqual({ id: '10', company_id: '42' });
   });
 });
+
+describe('PurgeExpiredProductImagesAction · URLs externas', () => {
+  it('la consulta excluye las URLs externas (no ocupan bucket)', async () => {
+    const h = await buildHarness({ expired: [] });
+
+    await h.action.execute();
+
+    expect(h.queryBuilder.andWhere).toHaveBeenCalledWith("p.image NOT LIKE 'http%'");
+  });
+});

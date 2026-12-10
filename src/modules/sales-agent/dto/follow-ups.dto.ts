@@ -1,8 +1,9 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsInt,
   IsOptional,
   IsString,
@@ -72,4 +73,12 @@ export class RecordFollowUpDto {
   @ArrayMaxSize(20)
   @IsInt({ each: true })
   suggested_product_ids?: number[];
+}
+
+/** `POST /sales-agent/follow-ups/send` — el servidor envía y registra. */
+export class SendFollowUpDto extends OmitType(RecordFollowUpDto, ['chat_id'] as const) {
+  @ApiPropertyOptional({ description: 'La persona lo envía desde su teléfono: solo registrar.' })
+  @IsOptional()
+  @IsBoolean()
+  opened_externally?: boolean;
 }

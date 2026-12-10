@@ -1,7 +1,10 @@
 import { ForbiddenException, type ExecutionContext } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 
-import { INSERT_USAGE_EVENT_SQL } from '@/modules/ai/internal/ai-credits-sql';
+import {
+  INSERT_USAGE_EVENT_SQL,
+  INSERT_USAGE_EVENT_WITH_LATENCY_SQL,
+} from '@/modules/ai/internal/ai-credits-sql';
 
 import { SALES_AGENT_NOT_ENABLED, SalesAgentAccessService } from '../sales-agent-access.service';
 import { SalesAgentEnabledGuard } from '../sales-agent-enabled.guard';
@@ -98,6 +101,54 @@ describe('SalesAgentAccessService.recordUsage', () => {
       105,
       2,
     ]);
+  });
+
+  it('con latencia la guarda en latency_ms (redondeada, nunca negativa)', async () => {
+    const { service, query } = makeService();
+    await service.recordUsage({
+      companyId: 7,
+      kind: 'sales_agent',
+      model: 'm',
+      usage,
+      rounds: 1,
+      latencyMs: 3456.7,
+    });
+    expect(query).toHaveBeenCalledWith(INSERT_USAGE_EVENT_WITH_LATENCY_SQL, [
+      '7',
+      null,
+      'sales_agent',
+      'm',
+      90,
+      10,
+      5,
+      0,
+      105,
+      1,
+      3457,
+    ]);
+
+    await service.recordUsage({
+      companyId: 7,
+      kind: 'sales_agent',
+      model: 'm',
+      usage,
+      rounds: 1,
+      latencyMs: -5,
+    });
+    expect(query.mock.calls[1][1]).toEqual(expect.arrayContaining([0]));
+  });
+
+  it('una latencia inválida se ignora (inserta sin latencia)', async () => {
+    const { service, query } = makeService();
+    await service.recordUsage({
+      companyId: 7,
+      kind: 'sales_agent',
+      model: 'm',
+      usage,
+      rounds: 1,
+      latencyMs: Number.NaN,
+    });
+    expect(query.mock.calls[0][0]).toBe(INSERT_USAGE_EVENT_SQL);
   });
 
   it('sin consumo (o sin datos de uso) no inserta nada', async () => {

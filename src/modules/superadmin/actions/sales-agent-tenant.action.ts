@@ -19,8 +19,8 @@ export interface SalesAgentChannelSummary {
 export interface PausedChat {
   channel: string;
   chat_id: string;
-  /** Hasta cuándo dura la pausa (ISO). */
-  paused_until: string;
+  /** Hasta cuándo dura la pausa (ISO); `null` = tomado a mano desde la app (no vence). */
+  paused_until: string | null;
   /** Cuándo se pausó por última vez (ISO). */
   paused_at: string;
 }
@@ -130,7 +130,8 @@ export class SalesAgentTenantAction {
     await this.companyFlag(companyId);
     const result = await this.dataSource.query<[unknown[], number]>(
       `DELETE FROM sales_bot_takeovers
-        WHERE company_id = $1 AND channel = $2 AND chat_id = $3 AND paused_until > now()`,
+        WHERE company_id = $1 AND channel = $2 AND chat_id = $3
+          AND (mode = 'manual' OR paused_until > now())`,
       [String(companyId), channel, chatId],
     );
     // DELETE con `query` devuelve [filas, cantidad].
@@ -147,11 +148,11 @@ export class SalesAgentTenantAction {
 
   private async pausedChats(companyId: number): Promise<PausedChat[]> {
     const rows = await this.dataSource.query<
-      Array<{ channel: string; chat_id: string; paused_until: Date; updated_at: Date }>
+      Array<{ channel: string; chat_id: string; paused_until: Date | null; updated_at: Date }>
     >(
       `SELECT channel, chat_id, paused_until, updated_at
          FROM sales_bot_takeovers
-        WHERE company_id = $1 AND paused_until > now()
+        WHERE company_id = $1 AND (mode = 'manual' OR paused_until > now())
         ORDER BY updated_at DESC
         LIMIT 100`,
       [String(companyId)],
@@ -159,7 +160,7 @@ export class SalesAgentTenantAction {
     return rows.map((row) => ({
       channel: row.channel,
       chat_id: row.chat_id,
-      paused_until: new Date(row.paused_until).toISOString(),
+      paused_until: row.paused_until ? new Date(row.paused_until).toISOString() : null,
       paused_at: new Date(row.updated_at).toISOString(),
     }));
   }

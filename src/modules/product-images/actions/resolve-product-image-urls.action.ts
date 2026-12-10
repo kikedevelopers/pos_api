@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
 import { ImageProxySigner } from '../image-proxy-signer.service';
+import { isExternalImageUrl } from '../internal/external-image-url';
 import { isObjectOwnedByCompany } from '../internal/image-object-name';
 import { ProductImageStorageService } from '../product-image-storage.service';
 import { ProductImageUrlCache } from '../product-image-url.cache';
@@ -44,12 +45,18 @@ export class ResolveProductImageUrlsAction {
     companyId: number,
   ): Promise<Map<string, string>> {
     const unique = [...new Set(objectNames.filter((name): name is string => !!name))];
-    if (unique.length === 0 || !this.storage.isConfigured) {
-      return new Map();
+    // URLs externas: se devuelven TAL CUAL (no hay nada que firmar ni que
+    // cachear) y no dependen de que el bucket esté configurado.
+    const external = new Map<string, string>(
+      unique.filter(isExternalImageUrl).map((url): [string, string] => [url, url]),
+    );
+    const stored = unique.filter((name) => !isExternalImageUrl(name));
+    if (stored.length === 0 || !this.storage.isConfigured) {
+      return external;
     }
 
     const owned: string[] = [];
-    for (const name of unique) {
+    for (const name of stored) {
       if (isObjectOwnedByCompany(name, this.storage.prefix, companyId)) {
         owned.push(name);
       } else {
@@ -59,10 +66,13 @@ export class ResolveProductImageUrlsAction {
       }
     }
     if (owned.length === 0) {
-      return new Map();
+      return external;
     }
 
     const resolved = this.cache.getMany(owned);
+    for (const [url] of external) {
+      resolved.set(url, url);
+    }
     const missing = owned.filter((name) => !resolved.has(name));
     if (missing.length === 0) {
       return resolved;

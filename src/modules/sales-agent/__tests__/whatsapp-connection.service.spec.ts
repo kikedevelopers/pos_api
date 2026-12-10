@@ -1,0 +1,295 @@
+import type { ConfigService } from '@nestjs/config';
+import type { DataSource, Repository } from 'typeorm';
+
+import type { WhatsappConfig } from '@/config/whatsapp.config';
+
+import { signConnectSession } from '../channels/whatsapp/whatsapp-connect-session';
+import { WhatsappConnectionService } from '../channels/whatsapp/whatsapp-connection.service';
+import {
+  WhatsappGraphError,
+  type WhatsappGraphClient,
+} from '../channels/whatsapp/whatsapp-graph.client';
+import { resolveWhatsappToken, sealWhatsappToken } from '../channels/whatsapp/whatsapp-token';
+import type { SalesBotConfigEntity } from '../entities/sales-bot-config.entity';
+
+const SECRET = 'x'.repeat(40);
+
+const config: WhatsappConfig = {
+  appSecret: 'app-secret',
+  verifyToken: 'verify',
+  accessToken: 'shared-token',
+  graphApiVersion: 'v21.0',
+  appId: '2660352431103511',
+  signupConfigId: '1112684218356191',
+  connectPageUrl: 'https://placepos.kikedevs.com/conectar-whatsapp',
+  tokenSecret: SECRET,
+};
+
+const connectedRow = (overrides: Partial<SalesBotConfigEntity> = {}): SalesBotConfigEntity =>
+  ({
+    company_id: '7',
+    channel: 'whatsapp',
+    enabled: true,
+    owner_chat_id: '573000000000',
+    whatsapp_phone_number_id: '111111',
+    whatsapp_waba_id: '222222',
+    whatsapp_access_token: sealWhatsappToken('tenant-token', SECRET),
+    whatsapp_connected_at: new Date('2026-12-01T00:00:00Z'),
+    whatsapp_display_phone: '+57 300 1112233',
+    whatsapp_verified_name: 'Granero La 21',
+    whatsapp_token_expires_at: null,
+    whatsapp_coexistence: false,
+    ...overrides,
+  }) as SalesBotConfigEntity;
+
+const setup = (
+  options: {
+    row?: SalesBotConfigEntity | null;
+    phoneOwner?: SalesBotConfigEntity | null;
+    config?: Partial<WhatsappConfig>;
+  } = {},
+) => {
+  const findOne = jest.fn(({ where }: { where: Record<string, unknown> }) =>
+    Promise.resolve(
+      'whatsapp_phone_number_id' in where ? (options.phoneOwner ?? null) : (options.row ?? null),
+    ),
+  );
+  const save = jest.fn((entity: SalesBotConfigEntity) => Promise.resolve(entity));
+  const create = jest.fn((value: object) => ({ ...value }) as SalesBotConfigEntity);
+  const repo = { findOne, save, create } as unknown as Repository<SalesBotConfigEntity>;
+  const configService = {
+    getOrThrow: jest.fn().mockReturnValue({ ...config, ...options.config }),
+  } as unknown as ConfigService;
+  const dataSource = {
+    query: jest.fn().mockResolvedValue([{ name: 'Granero La 21' }]),
+  } as unknown as DataSource;
+
+  const graph = {
+    exchangeCode: jest.fn().mockResolvedValue({ access_token: 'tenant-token', expires_in: null }),
+    listPhoneNumbers: jest.fn().mockResolvedValue([
+      { id: '111111', display_phone_number: '+57 300 1112233', verified_name: 'Granero La 21' },
+      { id: '333333', display_phone_number: '+57 301 0000000', verified_name: null },
+    ]),
+    subscribeApp: jest.fn().mockResolvedValue(undefined),
+    unsubscribeApp: jest.fn().mockResolvedValue(undefined),
+    registerPhone: jest.fn().mockResolvedValue(undefined),
+    createTemplate: jest.fn().mockResolvedValue(undefined),
+    uploadTemplateSample: jest.fn().mockResolvedValue('HANDLE'),
+  };
+  class TestService extends WhatsappConnectionService {
+    protected createGraphClient(): WhatsappGraphClient {
+      return graph as unknown as WhatsappGraphClient;
+    }
+  }
+  const service = new TestService(repo, configService, dataSource);
+  const session = signConnectSession({ company_id: 7, user_id: 4 }, 'app-secret').token;
+  return { service, graph, save, findOne, session };
+};
+
+const input = (session: string, overrides: object = {}) => ({
+  session,
+  code: 'CODE',
+  waba_id: '222222',
+  phone_number_id: '111111',
+  ...overrides,
+});
+
+describe('WhatsappConnectionService.status', () => {
+  it('disponible y sin conectar', async () => {
+    const { service } = setup();
+    await expect(service.status(7)).resolves.toMatchObject({ available: true, connected: false });
+  });
+
+  it.each(['appId', 'signupConfigId', 'appSecret', 'tokenSecret'] as const)(
+    'sin %s en el servidor la conexión no se ofrece',
+    async (key) => {
+      const { service } = setup({ config: { [key]: '' } });
+      await expect(service.status(7)).resolves.toMatchObject({ available: false });
+    },
+  );
+
+  it('conectado: muestra número y nombre, nunca el token', async () => {
+    const { service } = setup({ row: connectedRow() });
+    const status = await service.status(7);
+    expect(status).toMatchObject({
+      connected: true,
+      phone: '+57 300 1112233',
+      name: 'Granero La 21',
+      needs_reconnect: false,
+    });
+    expect(JSON.stringify(status)).not.toContain('tenant-token');
+  });
+
+  it('una configuración manual antigua no cuenta como conectada', async () => {
+    const { service } = setup({ row: connectedRow({ whatsapp_connected_at: null }) });
+    await expect(service.status(7)).resolves.toMatchObject({ connected: false, phone: null });
+  });
+
+  it('pide reconectar si el permiso está por vencer', async () => {
+    const soon = new Date(Date.now() + 2 * 86_400_000);
+    const { service } = setup({ row: connectedRow({ whatsapp_token_expires_at: soon }) });
+    await expect(service.status(7)).resolves.toMatchObject({ needs_reconnect: true });
+  });
+
+  it('pide reconectar si el token guardado ya no se puede descifrar', async () => {
+    const { service } = setup({
+      row: connectedRow(),
+      config: { tokenSecret: 'y'.repeat(40) },
+    });
+    await expect(service.status(7)).resolves.toMatchObject({ needs_reconnect: true });
+    await expect(service.credentials(7)).resolves.toBeNull();
+  });
+});
+
+describe('WhatsappConnectionService.createSession / sessionInfo', () => {
+  it('genera el enlace con el pase en el fragmento', () => {
+    const { service } = setup();
+    const { url } = service.createSession(7, 4);
+    expect(url.startsWith('https://placepos.kikedevs.com/conectar-whatsapp#')).toBe(true);
+  });
+
+  it('sin Meta configurado no genera enlace', () => {
+    const { service } = setup({ config: { appId: '' } });
+    expect(() => service.createSession(7, 4)).toThrow('todavía no está disponible');
+  });
+
+  it('entrega a la página solo datos públicos', async () => {
+    const { service, session } = setup();
+    await expect(service.sessionInfo(session)).resolves.toEqual({
+      app_id: '2660352431103511',
+      config_id: '1112684218356191',
+      graph_version: 'v21.0',
+      business_name: 'Granero La 21',
+    });
+  });
+
+  it('rechaza un pase falsificado', async () => {
+    const { service } = setup();
+    const forged = signConnectSession({ company_id: 7, user_id: 4 }, 'otro-secreto').token;
+    await expect(service.sessionInfo(forged)).rejects.toThrow('El enlace venció');
+  });
+});
+
+describe('WhatsappConnectionService.complete', () => {
+  it('canjea, suscribe, registra y guarda el token CIFRADO', async () => {
+    const h = setup();
+    const status = await h.service.complete(input(h.session));
+    expect(status).toMatchObject({ connected: true, phone: '+57 300 1112233' });
+    expect(h.graph.subscribeApp).toHaveBeenCalledWith('222222', 'tenant-token');
+    expect(h.graph.registerPhone).toHaveBeenCalledWith(
+      '111111',
+      'tenant-token',
+      expect.stringMatching(/^\d{6}$/),
+    );
+    const saved = h.save.mock.calls[0][0];
+    expect(saved.company_id).toBe('7');
+    expect(saved.enabled).toBe(false);
+    expect(saved.whatsapp_access_token).not.toContain('tenant-token');
+    expect(resolveWhatsappToken(saved, config)).toBe('tenant-token');
+  });
+
+  it('conserva el agente encendido y el número de avisos de quien venía por QR', async () => {
+    const h = setup({
+      row: connectedRow({ whatsapp_connected_at: null, whatsapp_access_token: null }),
+    });
+    await h.service.complete(input(h.session));
+    expect(h.save.mock.calls[0][0]).toMatchObject({
+      enabled: true,
+      owner_chat_id: '573000000000',
+    });
+  });
+
+  it('con coexistencia NO registra el número (sacaría al teléfono)', async () => {
+    const h = setup();
+    await h.service.complete(input(h.session, { coexistence: true, phone_number_id: null }));
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+    expect(h.save.mock.calls[0][0]).toMatchObject({
+      whatsapp_coexistence: true,
+      whatsapp_phone_number_id: '111111',
+    });
+  });
+
+  it('guarda el vencimiento cuando Meta lo informa', async () => {
+    const h = setup();
+    h.graph.exchangeCode.mockResolvedValue({ access_token: 't', expires_in: 3600 });
+    await h.service.complete(input(h.session));
+    const expires = h.save.mock.calls[0][0].whatsapp_token_expires_at as Date;
+    expect(expires.getTime()).toBeGreaterThan(Date.now() + 3_500_000);
+  });
+
+  it('crea las plantillas, y si fallan la conexión igual queda', async () => {
+    const h = setup();
+    h.graph.createTemplate.mockRejectedValue(new Error('duplicada'));
+    await expect(h.service.complete(input(h.session))).resolves.toMatchObject({ connected: true });
+    await expect(h.service.ensureTemplates('222222', 't')).resolves.toBeUndefined();
+  });
+
+  it('no acepta un número que la cuenta autorizada no tiene', async () => {
+    const h = setup();
+    await expect(
+      h.service.complete(input(h.session, { phone_number_id: '999999' })),
+    ).rejects.toThrow('no tiene ese número');
+    expect(h.save).not.toHaveBeenCalled();
+    expect(h.graph.subscribeApp).not.toHaveBeenCalled();
+  });
+
+  it('no deja tomar el número de otro negocio', async () => {
+    const h = setup({ phoneOwner: connectedRow({ company_id: '99' }) });
+    await expect(h.service.complete(input(h.session))).rejects.toThrow('otro negocio');
+    expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it('traduce el índice único (carrera entre dos negocios)', async () => {
+    const h = setup();
+    h.save.mockRejectedValue({ code: '23505' });
+    await expect(h.service.complete(input(h.session))).rejects.toThrow('otro negocio');
+  });
+
+  it.each(['exchangeCode', 'listPhoneNumbers', 'subscribeApp', 'registerPhone'] as const)(
+    'si Meta falla en %s no guarda nada y explica el motivo',
+    async (step) => {
+      const h = setup();
+      h.graph[step].mockRejectedValue(new WhatsappGraphError('Código vencido', 400));
+      await expect(h.service.complete(input(h.session))).rejects.toThrow('Código vencido');
+      expect(h.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it('con el pase vencido ni siquiera habla con Meta', async () => {
+    const h = setup();
+    const old = signConnectSession(
+      { company_id: 7, user_id: 4 },
+      'app-secret',
+      Date.now() - 60 * 60_000,
+    ).token;
+    await expect(h.service.complete(input(old))).rejects.toThrow('El enlace venció');
+    expect(h.graph.exchangeCode).not.toHaveBeenCalled();
+  });
+});
+
+describe('WhatsappConnectionService.disconnect', () => {
+  it('desuscribe y borra la conexión, conservando agente y avisos', async () => {
+    const h = setup({ row: connectedRow() });
+    const status = await h.service.disconnect(7);
+    expect(status.connected).toBe(false);
+    expect(h.graph.unsubscribeApp).toHaveBeenCalledWith('222222', 'tenant-token');
+    expect(h.save.mock.calls[0][0]).toMatchObject({
+      enabled: true,
+      owner_chat_id: '573000000000',
+      whatsapp_access_token: null,
+      whatsapp_phone_number_id: null,
+    });
+  });
+
+  it('si Meta no responde, igual desconecta', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.unsubscribeApp.mockRejectedValue(new Error('revocado'));
+    await expect(h.service.disconnect(7)).resolves.toMatchObject({ connected: false });
+  });
+
+  it('sin conexión directa no toca la configuración manual', async () => {
+    const h = setup({ row: connectedRow({ whatsapp_connected_at: null }) });
+    await h.service.disconnect(7);
+    expect(h.save).not.toHaveBeenCalled();
+  });
+});

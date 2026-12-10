@@ -17,11 +17,7 @@ import { accessibleProductsPredicate } from '@/modules/products/internal/accessi
 
 import { SalesBotConversationEntity } from './entities/sales-bot-conversation.entity';
 import { buildAgentOrderRecord } from './internal/agent-order';
-import {
-  isPerGramProduct,
-  productLineStem,
-  resolveAmountRequest,
-} from './internal/amount-request';
+import { isPerGramProduct, productLineStem, resolveAmountRequest } from './internal/amount-request';
 import { SELLABLE_SQL } from './internal/sellable-sql';
 import {
   presentationGrams,

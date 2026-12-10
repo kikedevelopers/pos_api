@@ -6,12 +6,52 @@ import {
   ApiPropertyOptional,
   ApiTags,
 } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+  ValidateNested,
+} from 'class-validator';
 
 import { CurrentCompany } from '@/common/decorators/current-company.decorator';
 
 import { MAX_AUDIO_BASE64_LENGTH } from '../../seller-agent.service';
-import { WhatsappWebRelayService, type WhatsappWebReplyResult } from './whatsapp-web-relay.service';
+import {
+  MAX_BURST_MESSAGES,
+  WhatsappWebRelayService,
+  type WhatsappWebReplyResult,
+} from './whatsapp-web-relay.service';
+
+/** Un mensaje de una ráfaga del cliente. */
+export class WhatsappWebBurstMessageDto {
+  @ApiProperty({ description: 'Id del mensaje en WhatsApp (dedupe).' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  message_id!: string;
+
+  @ApiPropertyOptional({ description: 'Texto del mensaje (vacío si es nota de voz).' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4096)
+  text?: string;
+
+  @ApiPropertyOptional({ description: 'Nota de voz en base64 (sin prefijo data:).' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_AUDIO_BASE64_LENGTH)
+  audio_base64?: string;
+
+  @ApiPropertyOptional({ description: 'Tipo MIME de la nota de voz.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  audio_mime_type?: string;
+}
 
 /** Payload de `POST /sales-bot/whatsapp-web/reply`. */
 export class WhatsappWebReplyDto {
@@ -67,6 +107,18 @@ export class WhatsappWebReplyDto {
   @MinLength(1)
   @MaxLength(128)
   message_id!: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Ráfaga: mensajes seguidos del cliente que se responden con UNA respuesta. Si viene, reemplaza a text/audio sueltos.',
+    type: [WhatsappWebBurstMessageDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_BURST_MESSAGES)
+  @ValidateNested({ each: true })
+  @Type(() => WhatsappWebBurstMessageDto)
+  messages?: WhatsappWebBurstMessageDto[];
 }
 
 /** Payload de `POST /sales-bot/whatsapp-web/takeover`. */
@@ -76,6 +128,20 @@ export class WhatsappWebTakeoverDto {
   @MinLength(1)
   @MaxLength(128)
   chat_id!: string;
+
+  @ApiPropertyOptional({
+    description: 'Lo que escribió la persona desde el teléfono (queda en Agente → Chats).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(4096)
+  text?: string;
+
+  @ApiPropertyOptional({ description: 'Id del mensaje en WhatsApp (evita registrarlo dos veces).' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  message_id?: string;
 }
 
 /**
@@ -108,7 +174,10 @@ export class WhatsappWebRelayController {
   takeover(
     @Body() dto: WhatsappWebTakeoverDto,
     @CurrentCompany() companyId: number,
-  ): Promise<{ paused_until: string }> {
-    return this.relay.takeover(companyId, dto.chat_id);
+  ): Promise<{ paused_until: string | null }> {
+    return this.relay.takeover(companyId, dto.chat_id, {
+      text: dto.text,
+      message_id: dto.message_id,
+    });
   }
 }

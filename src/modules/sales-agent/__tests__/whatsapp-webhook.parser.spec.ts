@@ -1,4 +1,7 @@
-import { parseWhatsappWebhook } from '../channels/whatsapp/whatsapp-webhook.parser';
+import {
+  parseWhatsappEchoes,
+  parseWhatsappWebhook,
+} from '../channels/whatsapp/whatsapp-webhook.parser';
 
 const textEvent = (overrides?: {
   phoneNumberId?: string;
@@ -153,5 +156,63 @@ describe('parseWhatsappWebhook', () => {
         messageId: 'wamid.N',
       },
     ]);
+  });
+});
+
+const wrap = (value: unknown, field = 'messages') => ({
+  entry: [{ changes: [{ field, value }] }],
+});
+
+describe('parseWhatsappWebhook · notas de voz', () => {
+  it('extrae el audio con su id de archivo y el texto vacío', () => {
+    const [message] = parseWhatsappWebhook(
+      wrap({
+        metadata: { phone_number_id: '111' },
+        messages: [
+          { from: '57301', id: 'a', type: 'audio', audio: { id: 'M1', mime_type: 'audio/ogg' } },
+        ],
+      }),
+    );
+    expect(message).toMatchObject({ text: '', audio: { mediaId: 'M1', mimeType: 'audio/ogg' } });
+  });
+
+  it('un audio sin id se descarta', () => {
+    expect(
+      parseWhatsappWebhook(
+        wrap({
+          metadata: { phone_number_id: '111' },
+          messages: [{ from: '57301', id: 'a', type: 'audio', audio: {} }],
+        }),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('parseWhatsappEchoes', () => {
+  const value = {
+    metadata: { phone_number_id: '111' },
+    message_echoes: [
+      { to: '57301', id: 'e1', timestamp: '1700000000', type: 'text', text: { body: ' Hola ' } },
+      { to: '57302', id: 'e2', type: 'image' },
+      { id: 'sin-destino' },
+    ],
+  };
+
+  it('extrae lo enviado desde el teléfono, con o sin texto', () => {
+    expect(parseWhatsappEchoes(wrap(value, 'smb_message_echoes'), 5000)).toEqual([
+      { phoneNumberId: '111', to: '57301', text: 'Hola', messageId: 'e1', sentAt: 1700000000000 },
+      { phoneNumberId: '111', to: '57302', text: '', messageId: 'e2', sentAt: 5000 },
+    ]);
+  });
+
+  it('ignora otros campos del webhook y payloads inválidos', () => {
+    expect(parseWhatsappEchoes(wrap(value, 'messages'))).toEqual([]);
+    expect(parseWhatsappEchoes(wrap({ message_echoes: [] }, 'smb_message_echoes'))).toEqual([]);
+    expect(parseWhatsappEchoes(null)).toEqual([]);
+    expect(parseWhatsappEchoes({ entry: [{}] })).toEqual([]);
+  });
+
+  it('un eco nunca se confunde con un mensaje de un cliente', () => {
+    expect(parseWhatsappWebhook(wrap(value, 'smb_message_echoes'))).toEqual([]);
   });
 });

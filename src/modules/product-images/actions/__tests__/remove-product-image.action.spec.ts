@@ -115,3 +115,16 @@ describe('RemoveProductImageAction', () => {
     expect(h.updates()[0]).toMatchObject({ updated_by: 'Kike Pacheco', updated_by_id: '7' });
   });
 });
+
+describe('RemoveProductImageAction · URL externa', () => {
+  it('despunta la fila SIN tocar el bucket ni el caché', async () => {
+    const h = await buildHarness({ id: '10', image: 'https://example.com/foto.jpg' });
+
+    const result = await h.action.execute({ productId: 10, companyId: COMPANY_ID, actor: ACTOR });
+
+    expect(result).toEqual({ product_id: 10, removed: true });
+    expect(h.updates()[0]).toMatchObject({ image: null, image_purge_at: null });
+    expect(h.remove).not.toHaveBeenCalled();
+    expect(h.cache.invalidate).not.toHaveBeenCalled();
+  });
+});

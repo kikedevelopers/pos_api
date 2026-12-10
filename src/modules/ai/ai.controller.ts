@@ -134,7 +134,10 @@ export class AiController {
 
     const writer = new SseWriter(response);
     // Primero el saldo: el cliente bloquea la caja de texto si este era el último.
-    writer.send('credits', reservation.status);
+    // Sin tope (cuenta de IA propia) no se manda: el cliente no bloquea nada.
+    if (reservation.status) {
+      writer.send('credits', reservation.status);
+    }
     // Si la respuesta falla antes de decir algo, el crédito se devuelve.
     let answered = false;
     let failed = false;

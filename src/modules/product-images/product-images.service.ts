@@ -1,9 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { In, IsNull, Not, type EntityManager } from 'typeorm';
+import { And, In, IsNull, Like, Not, type EntityManager } from 'typeorm';
 
 import { nowBogota } from '@/common/utils/dayjs';
 import { Product } from '@/modules/products/entities/product.entity';
 
+import {
+  SetProductImageUrlAction,
+  type SetProductImageUrlResult,
+} from './actions/set-product-image-url.action';
 import { CopyProductImageAction } from './actions/copy-product-image.action';
 import {
   PurgeExpiredProductImagesAction,
@@ -19,6 +23,7 @@ import {
   UploadStandaloneImageAction,
   type UploadedStandaloneImage,
 } from './actions/upload-standalone-image.action';
+import { isExternalImageUrl } from './internal/external-image-url';
 import { isObjectOwnedByCompany } from './internal/image-object-name';
 import type { UploadedImageFile } from './internal/image-file';
 import { ALLOWED_IMAGE_TYPES, RECOMMENDED_IMAGE_SIZE_PX } from './internal/image-file';
@@ -48,6 +53,7 @@ export class ProductImagesService {
     private readonly uploadAction: UploadProductImageAction,
     private readonly uploadStandaloneAction: UploadStandaloneImageAction,
     private readonly removeAction: RemoveProductImageAction,
+    private readonly setUrlAction: SetProductImageUrlAction,
     private readonly resolveUrlsAction: ResolveProductImageUrlsAction,
     private readonly copyAction: CopyProductImageAction,
     private readonly purgeAction: PurgeExpiredProductImagesAction,
@@ -80,6 +86,16 @@ export class ProductImagesService {
     actor: { id: number; fullName: string };
   }): Promise<UploadedProductImage> {
     return this.uploadAction.execute(params);
+  }
+
+  /** Usa una URL externa como imagen (sin subir nada al bucket). */
+  setUrl(params: {
+    productId: number;
+    companyId: number;
+    url: string | undefined;
+    actor: { id: number; fullName: string };
+  }): Promise<SetProductImageUrlResult> {
+    return this.setUrlAction.execute(params);
   }
 
   remove(params: {
@@ -159,6 +175,9 @@ export class ProductImagesService {
     }
     let removed = 0;
     for (const objectName of objectNames) {
+      if (isExternalImageUrl(objectName)) {
+        continue;
+      }
       if (!isObjectOwnedByCompany(objectName, this.storage.prefix, companyId)) {
         continue;
       }
@@ -211,7 +230,8 @@ export class ProductImagesService {
       {
         id: In(productIds.map(String)),
         company_id: String(companyId),
-        image: Not(IsNull()),
+        // Una URL externa no ocupa bucket: no hay nada que purgar.
+        image: And(Not(IsNull()), Not(Like('http%'))),
       },
       { image_purge_at: purgeAt },
     );

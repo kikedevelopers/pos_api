@@ -23,7 +23,7 @@ import {
   type SellerToolContext,
 } from './internal/seller-tool-runner';
 import { accessibleProductsPredicate } from '@/modules/products/internal/accessible-products.helper';
-import type { ClosedOrder, SellerReply } from './internal/types';
+import type { ClosedOrder, ProductPhoto, SellerReply } from './internal/types';
 import { DEFAULT_SALES_BOT_DELIVERY_MODES } from './entities/sales-bot-settings.entity';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
 import { ConversationGuardService } from './conversation-guard.service';
@@ -33,12 +33,52 @@ import { SellerCartService } from './seller-cart.service';
 import { SalesAgentAccessService } from '@/modules/sales-agent-access/sales-agent-access.service';
 import { addUsage, EMPTY_USAGE } from '@/modules/ai/internal/ai-usage';
 import { describeCartForPrompt } from './internal/cart';
+import { ReplyStopwatch } from './internal/reply-timing';
 
 /** Opciones por mensaje que el canal le pasa al vendedor. */
 export interface SellerMessageOptions {
   /** `true` si es el primer mensaje del cliente hoy (hora Colombia). */
   firstMessageOfDay?: boolean;
+  /**
+   * El canal puede enviar fotos de productos: devuelve los productos cuya foto
+   * ya se envió hoy en el chat (no se repiten). Sin esto, el agente no adjunta
+   * fotos.
+   */
+  photosSentToday?: () => Promise<Set<number>>;
+  /**
+   * Se aborta si el cliente escribió otra vez y conviene rehacer la respuesta
+   * con todo. La respuesta abortada vuelve con `aborted: true` (no se envía).
+   */
+  signal?: AbortSignal;
+  /**
+   * Se llama justo ANTES de algo irreversible (cerrar, cambiar o cancelar un
+   * pedido): desde ahí la respuesta ya no debe abortarse.
+   */
+  onCommit?: () => void;
+  /** Cuándo llegó el primer mensaje de la ráfaga (epoch ms), para medir la cola. */
+  receivedAt?: number;
 }
+
+/** Tope de una ronda de la IA (con un reintento) antes de darla por caída. */
+export const SELLER_ROUND_TIMEOUT_MS = 20_000;
+/** Tope de una respuesta completa: el cliente nunca espera más que esto. */
+export const SELLER_REPLY_BUDGET_MS = 40_000;
+
+/** Herramientas que cambian pedidos: al llamarlas la respuesta ya no se aborta. */
+const COMMITTING_TOOLS: ReadonlySet<string> = new Set([
+  'close_order',
+  'modify_last_order',
+  'cancel_last_order',
+]);
+
+/** El cliente escribió de nuevo y la respuesta se rehará con todo. */
+class SellerAbortedError extends Error {
+  constructor() {
+    super('La respuesta del vendedor se canceló por un mensaje nuevo.');
+  }
+}
+
+const SELLER_TIMEOUT_ERROR = 'La IA tardó demasiado en responder.';
 
 /** Datos públicos del negocio para el vendedor. */
 interface BusinessProfile {
@@ -81,6 +121,12 @@ const TRANSCRIBE_INSTRUCTION =
 export const ROUNDS_EXHAUSTED_REPLY =
   'Quiero asegurarme de anotarlo bien: ¿me confirmas de nuevo lo último que necesitas, por favor? 🙏';
 
+const throwIfAborted = (signal: AbortSignal | undefined): void => {
+  if (signal?.aborted) {
+    throw new SellerAbortedError();
+  }
+};
+
 const FALLBACK_REPLY =
   'Disculpa, en este momento no puedo atenderte por aquí. Por favor intenta de nuevo en unos minutos. 🙏';
 
@@ -110,6 +156,19 @@ export class SalesAgentService {
     return this.configService.getOrThrow<SalesBotConfig>('salesBot');
   }
 
+  /**
+   * Precarga lo que el agente consulta en cada respuesta (datos del negocio y
+   * ajustes), para que el primer mensaje tras un reinicio no pague consultas en
+   * frío. Nunca lanza.
+   */
+  async warmUp(companyId: number): Promise<void> {
+    try {
+      await Promise.all([this.businessProfile(companyId), this.botSettings.get(companyId)]);
+    } catch (error) {
+      this.logger.warn({ err: error, companyId }, 'No se pudo precargar el agente.');
+    }
+  }
+
   /** `true` si el vendedor puede operar (IA configurada en el servidor). */
   isReady(): boolean {
     return this.gemini.isEnabled();
@@ -125,7 +184,7 @@ export class SalesAgentService {
     turns: ChatTurn[],
     options: SellerMessageOptions = {},
   ): Promise<SellerReply> {
-    if (!this.gemini.isEnabled()) {
+    if (!(await this.gemini.isEnabledFor(context.companyId))) {
       return { reply: FALLBACK_REPLY, orders: [] };
     }
 
@@ -136,7 +195,7 @@ export class SalesAgentService {
       if (context.conversation) {
         const state = await this.guard.get(context.conversation);
         if (state.muted) {
-          if (!(await this.isAboutBusiness(context.companyId, lastUserText(turns)))) {
+          if (!(await this.isAboutBusiness(context.companyId, trailingUserText(turns)))) {
             return { reply: '', orders: [], silent: true };
           }
           await this.guard.unmute(context.conversation);
@@ -151,6 +210,9 @@ export class SalesAgentService {
       }
       return result;
     } catch (error) {
+      if (error instanceof SellerAbortedError || options.signal?.aborted) {
+        return { reply: '', orders: [], aborted: true };
+      }
       this.logger.error(
         { err: error, companyId: context.companyId, channel: context.channel },
         'Fallo atendiendo mensaje del vendedor',
@@ -190,7 +252,7 @@ export class SalesAgentService {
         },
       };
       const model = this.gemini.resolveModel(this.config.model);
-      const result = await this.streamRoundWithRetry(body, model);
+      const result = await this.streamRoundWithRetry(body, model, { companyId: audio.companyId });
       await this.access.recordUsage({
         companyId: audio.companyId,
         kind: 'sales_agent_audio',
@@ -265,11 +327,11 @@ export class SalesAgentService {
     };
     const model = this.gemini.resolveModel(this.config.model);
     try {
-      const result = await this.streamRoundWithRetry(body, model);
+      const result = await this.streamRoundWithRetry(body, model, { companyId });
       await this.access.recordUsage({
         companyId,
         kind: 'sales_agent',
-        model,
+        model: result.provider_model ?? model,
         usage: result.usage,
         rounds: 1,
       });
@@ -290,6 +352,9 @@ export class SalesAgentService {
     turn: { offTopic: boolean } = { offTopic: false },
   ): Promise<SellerReply> {
     const config = this.config;
+    const watch = new ReplyStopwatch(Date.now, options.receivedAt);
+    const deadline = Date.now() + SELLER_REPLY_BUDGET_MS;
+    const { signal } = options;
     const business = await this.businessProfile(context.companyId);
     const settings = await this.botSettings.get(context.companyId);
     // Entregas: las decide el dueño en "Ajustes del agente", nunca se deducen.
@@ -328,11 +393,24 @@ export class SalesAgentService {
     });
     // Las herramientas también obedecen la política de stock (ocultan el stock
     // al modelo cuando el negocio pide ofrecer siempre).
+    // Fotos de esta respuesta: la consulta de "ya enviadas hoy" se hace una
+    // sola vez y solo si el agente intenta adjuntar alguna.
+    const images: ProductPhoto[] = [];
+    const sentToday = options.photosSentToday;
+    let sentTodayOnce: Promise<Set<number>> | null = null;
     const toolContext: SellerToolContext = {
       ...context,
       stockPolicy: settings.stock_policy,
       offTopicLimit: settings.off_topic_limit,
       ...deliveryOptions,
+      ...(sentToday
+        ? {
+            photos: {
+              picked: images,
+              sentToday: () => (sentTodayOnce ??= sentToday()),
+            },
+          }
+        : {}),
     };
 
     const body = buildGeminiRequest({
@@ -362,6 +440,8 @@ export class SalesAgentService {
     // Consumo del mensaje: SUMA de todas sus rondas; suma a la IA de la cuenta.
     let usage = EMPTY_USAGE;
     let rounds = 0;
+    // Modelo que respondió (la cuenta propia del negocio, si la conectó).
+    let usedModel = model;
 
     try {
       for (let round = 0; round <= config.maxToolRounds; round += 1) {
@@ -374,13 +454,24 @@ export class SalesAgentService {
           ? { ...body, toolConfig: { functionCallingConfig: { mode: 'NONE' } } }
           : body;
 
-        const result = await this.streamRoundWithRetry(roundBody, model);
+        throwIfAborted(signal);
+        const result = await watch.round(() =>
+          this.streamRoundWithRetry(roundBody, model, {
+            signal,
+            deadline,
+            companyId: context.companyId,
+          }),
+        );
         usage = addUsage(usage, result.usage);
+        if (result.provider_model) {
+          usedModel = result.provider_model;
+        }
         rounds += 1;
 
         if (result.error) {
+          watch.timedOut = result.error === SELLER_TIMEOUT_ERROR;
           const partial = joinTexts(roundTexts);
-          return { reply: partial || FALLBACK_REPLY, orders, notices };
+          return withImages({ reply: partial || FALLBACK_REPLY, orders, notices }, images);
         }
 
         if (result.text.trim().length > 0) {
@@ -390,7 +481,10 @@ export class SalesAgentService {
         // Sin llamadas a herramientas → el vendedor ya respondió.
         if (result.functionCalls.length === 0) {
           const reply = joinTexts(roundTexts);
-          return { reply: reply || '¿Te puedo ayudar con algo más? 😊', orders, notices };
+          return withImages(
+            { reply: reply || '¿Te puedo ayudar con algo más? 😊', orders, notices },
+            images,
+          );
         }
 
         // Ronda de herramientas: se reenvían las partes del modelo tal cual
@@ -403,7 +497,15 @@ export class SalesAgentService {
 
         const responseParts: GeminiPart[] = [];
         for (const call of result.functionCalls) {
-          const execution = await this.toolRunner.execute(call, toolContext);
+          if (COMMITTING_TOOLS.has(call.name)) {
+            // Desde aquí la respuesta ya cambió un pedido: no se rehace.
+            options.onCommit?.();
+          } else {
+            throwIfAborted(signal);
+          }
+          const execution = await watch.tool(call.name, () =>
+            this.toolRunner.execute(call, toolContext),
+          );
           if (execution.order) {
             orders.push(execution.order);
           }
@@ -412,6 +514,9 @@ export class SalesAgentService {
           }
           if (execution.offTopic) {
             turn.offTopic = true;
+          }
+          if (execution.image) {
+            images.push(execution.image);
           }
           responseParts.push({
             functionResponse: { name: call.name, response: execution.response },
@@ -422,20 +527,34 @@ export class SalesAgentService {
 
       // Se agotaron las rondas: devuelve lo que haya dicho, o un cierre cordial.
       const reply = joinTexts(roundTexts);
-      return {
-        // Sin promesas de "ya te confirmo": el agente solo habla cuando el
-        // cliente escribe, así que se le pide a él que confirme.
-        reply: reply || ROUNDS_EXHAUSTED_REPLY,
-        orders,
-        notices,
-      };
+      return withImages(
+        {
+          // Sin promesas de "ya te confirmo": el agente solo habla cuando el
+          // cliente escribe, así que se le pide a él que confirme.
+          reply: reply || ROUNDS_EXHAUSTED_REPLY,
+          orders,
+          notices,
+        },
+        images,
+      );
+    } catch (error) {
+      if (error instanceof SellerAbortedError) {
+        watch.aborted = true;
+      }
+      throw error;
     } finally {
+      const timing = watch.summary();
+      this.logger.log(
+        { agent_reply_timing: timing, companyId: context.companyId, channel: context.channel },
+        'agent_reply_timing',
+      );
       await this.access.recordUsage({
         companyId: context.companyId,
         kind: 'sales_agent',
-        model,
+        model: usedModel,
         usage,
         rounds,
+        latencyMs: timing.total_ms,
       });
     }
   }
@@ -450,15 +569,50 @@ export class SalesAgentService {
   private async streamRoundWithRetry(
     body: Parameters<GeminiClient['streamRound']>[0],
     model: string,
+    limits: { signal?: AbortSignal; deadline?: number; companyId?: number } = {},
   ): Promise<Awaited<ReturnType<GeminiClient['streamRound']>>> {
-    const first = await this.gemini.streamRound(body, { model, onText: () => undefined });
-    if (!first.error) {
-      return first;
+    const { signal, deadline, companyId } = limits;
+    let last: Awaited<ReturnType<GeminiClient['streamRound']>> = {
+      text: '',
+      parts: [],
+      functionCalls: [],
+      error: SELLER_TIMEOUT_ERROR,
+    };
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      throwIfAborted(signal);
+      const remaining = (deadline ?? Number.POSITIVE_INFINITY) - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
+      // Cada intento tiene su propio tope (y nunca pasa del presupuesto total).
+      const timer = new AbortController();
+      const handle = setTimeout(() => timer.abort(), Math.min(SELLER_ROUND_TIMEOUT_MS, remaining));
+      const roundSignal = signal ? AbortSignal.any([signal, timer.signal]) : timer.signal;
+      let result: Awaited<ReturnType<GeminiClient['streamRound']>>;
+      try {
+        result = await this.gemini.streamRound(body, {
+          model,
+          onText: () => undefined,
+          signal: roundSignal,
+          company_id: companyId,
+        });
+      } finally {
+        clearTimeout(handle);
+      }
+      throwIfAborted(signal);
+      if (!result.error && !timer.signal.aborted) {
+        return result;
+      }
+      last = timer.signal.aborted ? { ...result, error: SELLER_TIMEOUT_ERROR } : result;
+      this.logger.warn(
+        { model, attempt: attempt + 1, error: last.error },
+        'La ronda del vendedor falló; se reintenta una vez.',
+      );
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    const second = await this.gemini.streamRound(body, { model, onText: () => undefined });
-    return second;
+    return last;
   }
 
   /**
@@ -519,12 +673,24 @@ const joinTexts = (texts: string[]): string =>
     .join('\n\n')
     .trim();
 
-/** Texto del último mensaje del cliente. */
-const lastUserText = (turns: readonly ChatTurn[]): string => {
+/**
+ * Lo último que escribió el cliente: TODOS sus mensajes seguidos desde la
+ * última respuesta (una ráfaga "Hola" / "tienes jamaica" / "???" se lee junta).
+ */
+export const trailingUserText = (turns: readonly ChatTurn[]): string => {
+  const texts: string[] = [];
   for (let index = turns.length - 1; index >= 0; index -= 1) {
-    if (turns[index].role === 'user') {
-      return turns[index].content ?? '';
+    if (turns[index].role !== 'user') {
+      break;
     }
+    texts.unshift(turns[index].content ?? '');
   }
-  return '';
+  return texts
+    .map((text) => text.trim())
+    .filter((text) => text.length > 0)
+    .join('\n');
 };
+
+/** Suma las fotos elegidas a la respuesta (solo si hay alguna). */
+const withImages = (reply: SellerReply, images: ProductPhoto[]): SellerReply =>
+  images.length > 0 ? { ...reply, images: [...images] } : reply;

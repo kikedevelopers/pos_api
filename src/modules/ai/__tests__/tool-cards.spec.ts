@@ -108,6 +108,7 @@ describe('StreamAiChatAction · evento card', () => {
     ];
     const gemini = {
       isEnabled: () => true,
+      isEnabledFor: async () => true,
       resolveModel: () => 'modelo',
       streamRound: jest.fn((_body: unknown, options: { onText: (text: string) => void }) => {
         const next = rounds.shift() as GeminiRoundResult;
@@ -182,6 +183,7 @@ describe('StreamAiChatAction · evento card', () => {
       [];
     const gemini = {
       isEnabled: () => true,
+      isEnabledFor: async () => true,
       resolveModel: () => 'modelo',
       streamRound: jest.fn((body: (typeof bodies)[number]) => {
         bodies.push(structuredClone(body));

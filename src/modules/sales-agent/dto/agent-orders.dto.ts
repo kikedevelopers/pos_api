@@ -50,6 +50,25 @@ export class ListAgentOrdersQueryDto {
   limit?: number;
 }
 
+/** Query de `GET /sales-agent-orders/board` (rango de "Cerrados"; sin rango = hoy). */
+export class AgentOrdersBoardQueryDto {
+  @ApiPropertyOptional({ example: '2026-12-01', description: 'Día Colombia (con "to").' })
+  @IsOptional()
+  @Matches(DATE, { message: 'from debe ser YYYY-MM-DD' })
+  from?: string;
+
+  @ApiPropertyOptional({ example: '2026-12-07', description: 'Día Colombia (con "from").' })
+  @IsOptional()
+  @Matches(DATE, { message: 'to debe ser YYYY-MM-DD' })
+  to?: string;
+
+  @ApiPropertyOptional({ description: 'Referencia, ticket, nombre o teléfono del cliente.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  search?: string;
+}
+
 /** Payload de `PATCH /sales-agent-orders/:id/status`. */
 export class UpdateAgentOrderStatusDto {
   @ApiProperty({ enum: SALES_AGENT_ORDER_STATUSES })

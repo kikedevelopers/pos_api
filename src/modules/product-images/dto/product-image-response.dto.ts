@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { IsString, MaxLength } from 'class-validator';
 
 /** Respuesta de `POST /inventory/:id/image`. */
 export class ProductImageResponseDto {
@@ -49,4 +50,15 @@ export class ProductImageSettingsResponseDto {
 
   @ApiProperty({ example: ['jpg', 'png', 'webp'] })
   accepted_formats!: string[];
+}
+
+/** Cuerpo de `PUT /inventory/:id/image/url`. */
+export class SetProductImageUrlDto {
+  @ApiProperty({
+    example: 'https://example.com/foto.jpg',
+    description: 'Enlace http(s) de la imagen. No se descarga ni se guarda en el bucket.',
+  })
+  @IsString()
+  @MaxLength(2048)
+  url!: string;
 }

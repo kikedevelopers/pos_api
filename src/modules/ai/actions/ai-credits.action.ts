@@ -41,7 +41,10 @@ export interface AiUsageEvent {
 export interface CreditReservation {
   company_id: number;
   day: string;
-  status: AiCreditsStatus;
+  /** `null` cuando no se cobra (cuenta de IA propia del negocio). */
+  status: AiCreditsStatus | null;
+  /** `true` = no se descontó nada (no hay qué devolver). */
+  unmetered?: boolean;
 }
 
 /**

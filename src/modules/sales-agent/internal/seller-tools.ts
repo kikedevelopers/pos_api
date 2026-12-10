@@ -19,6 +19,7 @@ export const SELLER_TOOL_NAMES = [
   'modify_last_order',
   'cancel_last_order',
   'flag_off_topic',
+  'show_product_photo',
 ] as const;
 
 export type SellerToolName = (typeof SELLER_TOOL_NAMES)[number];
@@ -101,7 +102,10 @@ export const SELLER_TOOLS: readonly GeminiFunctionDeclaration[] = [
           description:
             'SOLO si el cliente pidió POR PESO en una medida ("1 @ de maní", "2 kilos de arroz", "3 libras de uva pasa"): la cantidad y la medida TAL CUAL las dijo. "@" = arroba (25 libras); kilo = 2 libras; libra = 500 g. Envía el "id" de cualquier presentación de ESE producto y el negocio busca la presentación de ese peso; si no la hay, te devuelve la equivalencia (1 arroba = 25 × libra) para que se la OFREZCAS. quantity se ignora.',
           properties: {
-            quantity: { type: 'number', description: 'Cuántas de esa medida (1 para "una arroba").' },
+            quantity: {
+              type: 'number',
+              description: 'Cuántas de esa medida (1 para "una arroba").',
+            },
             unit: {
               type: 'string',
               enum: ['gramo', 'cuarto', 'media_libra', 'libra', 'kilo', 'arroba'],
@@ -188,6 +192,21 @@ export const SELLER_TOOLS: readonly GeminiFunctionDeclaration[] = [
           description: 'Por qué no es para el negocio, en pocas palabras.',
         },
       },
+    },
+  },
+  {
+    name: 'show_product_photo',
+    description:
+      'Adjunta a tu respuesta la FOTO de un producto (solo los que traen "has_photo": true en la búsqueda). Úsala cuando el cliente pregunta por un producto concreto o pide verlo: la foto sale junto con tu mensaje, así que NO digas "te envío la foto" ni prometas mandarla después. Máximo 3 fotos por respuesta; si mostraste varias opciones, solo las principales.',
+    parameters: {
+      type: 'object',
+      properties: {
+        product_id: {
+          type: 'integer',
+          description: 'El "id" del producto o presentación (lo da search_products).',
+        },
+      },
+      required: ['product_id'],
     },
   },
 ] as const;

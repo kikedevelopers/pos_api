@@ -1,9 +1,11 @@
 /**
- * Parser PURO del payload del webhook de WhatsApp (Cloud API). Extrae solo lo
- * que nos importa: mensajes de TEXTO entrantes, con el `phone_number_id` del
- * número del negocio (clave de ruteo) y el nombre del remitente si viene.
+ * Parser PURO del payload del webhook de WhatsApp (Cloud API). Extrae lo que
+ * nos importa: mensajes de TEXTO y NOTAS DE VOZ entrantes, con el
+ * `phone_number_id` del número del negocio (clave de ruteo) y el nombre del
+ * remitente si viene; y los "ecos" de lo que una persona escribe desde la app
+ * WhatsApp Business del teléfono (coexistencia).
  *
- * Ignora todo lo demás (estados de entrega `statuses`, imágenes, audios,
+ * Ignora todo lo demás (estados de entrega `statuses`, imágenes,
  * reacciones, etc.) devolviéndolo fuera de la lista. Nunca lanza: ante un
  * payload raro, devuelve lista vacía.
  */
@@ -15,9 +17,24 @@ export interface WhatsappIncomingMessage {
   displayPhoneNumber?: string;
   /** wa_id del cliente (su número, formato internacional sin +). */
   from: string;
+  /** Vacío si es una nota de voz. */
   text: string;
   senderName?: string;
   messageId: string;
+  /** Nota de voz: se descarga y transcribe antes de responder. */
+  audio?: { mediaId: string; mimeType: string };
+}
+
+/** Lo que una persona del negocio escribió desde su teléfono. */
+export interface WhatsappEcho {
+  phoneNumberId: string;
+  /** wa_id del cliente al que le escribió. */
+  to: string;
+  /** Vacío si envió una foto, un audio, un sticker... */
+  text: string;
+  messageId: string;
+  /** Epoch ms. */
+  sentAt: number;
 }
 
 interface RawTextMessage {
@@ -25,12 +42,21 @@ interface RawTextMessage {
   id?: string;
   type?: string;
   text?: { body?: string };
+  audio?: { id?: string; mime_type?: string };
+}
+
+interface RawEcho {
+  to?: string;
+  id?: string;
+  timestamp?: string;
+  text?: { body?: string };
 }
 
 interface RawValue {
   metadata?: { phone_number_id?: string; display_phone_number?: string };
   contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
   messages?: RawTextMessage[];
+  message_echoes?: RawEcho[];
 }
 
 interface RawChange {
@@ -70,11 +96,12 @@ export function parseWhatsappWebhook(body: unknown): WhatsappIncomingMessage[] {
       }
 
       for (const message of value.messages) {
-        if (message?.type !== 'text') continue;
-        const text = message.text?.body?.trim();
-        const from = message.from;
-        const messageId = message.id;
-        if (!text || !from || !messageId) continue;
+        const from = message?.from;
+        const messageId = message?.id;
+        if (!from || !messageId) continue;
+        const text = message.type === 'text' ? (message.text?.body?.trim() ?? '') : '';
+        const mediaId = message.type === 'audio' ? message.audio?.id : undefined;
+        if (!text && !mediaId) continue;
         out.push({
           phoneNumberId,
           ...(displayPhoneNumber ? { displayPhoneNumber } : {}),
@@ -82,10 +109,42 @@ export function parseWhatsappWebhook(body: unknown): WhatsappIncomingMessage[] {
           text,
           senderName: nameByWaId.get(from),
           messageId,
+          ...(mediaId
+            ? { audio: { mediaId, mimeType: message.audio?.mime_type ?? 'audio/ogg' } }
+            : {}),
         });
       }
     }
   }
 
+  return out;
+}
+
+export function parseWhatsappEchoes(body: unknown, now: number = Date.now()): WhatsappEcho[] {
+  const typed = body as RawWebhookBody | null | undefined;
+  if (!typed || !Array.isArray(typed.entry)) return [];
+
+  const out: WhatsappEcho[] = [];
+  for (const entry of typed.entry) {
+    if (!Array.isArray(entry?.changes)) continue;
+    for (const change of entry.changes) {
+      const phoneNumberId = change?.value?.metadata?.phone_number_id;
+      const echoes = change?.value?.message_echoes;
+      if (change?.field !== 'smb_message_echoes' || !phoneNumberId || !Array.isArray(echoes)) {
+        continue;
+      }
+      for (const echo of echoes) {
+        if (!echo?.to || !echo.id) continue;
+        const seconds = Number(echo.timestamp);
+        out.push({
+          phoneNumberId,
+          to: echo.to,
+          text: echo.text?.body?.trim() ?? '',
+          messageId: echo.id,
+          sentAt: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : now,
+        });
+      }
+    }
+  }
   return out;
 }

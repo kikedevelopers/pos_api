@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 
 import { Product } from '@/modules/products/entities/product.entity';
 
+import { isExternalImageUrl } from '../internal/external-image-url';
 import { buildImageObjectName } from '../internal/image-object-name';
 import { ProductImageStorageService } from '../product-image-storage.service';
 
@@ -41,7 +42,24 @@ export class CopyProductImageAction {
     targetCompanyId: number;
   }): Promise<string | null> {
     const { sourceImage, targetProductId, targetCompanyId } = params;
-    if (!sourceImage || !this.storage.isConfigured) {
+    if (!sourceImage) {
+      return null;
+    }
+
+    // URL externa: no hay archivo propio que copiar; el duplicado apunta al mismo
+    // enlace (quitarlo en uno no afecta al otro porque no se borra nada).
+    if (isExternalImageUrl(sourceImage)) {
+      await this.dataSource.transaction(async (manager) => {
+        await manager.update(
+          Product,
+          { id: String(targetProductId), company_id: String(targetCompanyId) },
+          { image: sourceImage },
+        );
+      });
+      return sourceImage;
+    }
+
+    if (!this.storage.isConfigured) {
       return null;
     }
 
@@ -82,8 +100,11 @@ export class CopyProductImageAction {
     items: { sourceImage: string | null; targetProductId: number }[],
     targetCompanyId: number,
   ): Promise<number> {
-    const pending = items.filter((item) => !!item.sourceImage);
-    if (pending.length === 0 || !this.storage.isConfigured) {
+    const pending = items.filter(
+      (item) =>
+        !!item.sourceImage && (this.storage.isConfigured || isExternalImageUrl(item.sourceImage)),
+    );
+    if (pending.length === 0) {
       return 0;
     }
 

@@ -1,12 +1,17 @@
 import type { PushNotificationsService } from '@/modules/push-notifications/push-notifications.service';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 
 import type { RealtimeGateway } from '@/modules/realtime/realtime.gateway';
 
 import type { SalesAgentOrderEntity } from '../entities/sales-agent-order.entity';
 import type { AgentOrderRecord } from '../internal/agent-order';
-import { SalesAgentOrdersService } from '../sales-agent-orders.service';
+import { BOARD_AT_SQL } from '../internal/agent-order-board';
+import {
+  BOARD_COLUMN_LIMIT,
+  HEAT_SIGNALS_SQL,
+  SalesAgentOrdersService,
+} from '../sales-agent-orders.service';
 import type { AppAlert } from '@/modules/app-alerts/entities/app-alert.entity';
 
 /** Fila que devuelven los UPDATE de eventos del cliente. */
@@ -63,6 +68,8 @@ const makeQb = (result: {
   raw: unknown[];
   count?: number;
   insertRaw?: unknown[];
+  /** Fila de `getRawOne` (abiertos de antes del rango en el tablero). */
+  rawOne?: unknown;
 }) => {
   const calls: Array<[string, unknown[]]> = [];
   const qb: Record<string, jest.Mock> = {};
@@ -73,6 +80,7 @@ const makeQb = (result: {
     'orIgnore',
     'returning',
     'leftJoin',
+    'select',
     'addSelect',
     'where',
     'andWhere',
@@ -92,6 +100,7 @@ const makeQb = (result: {
   qb.getRawAndEntities = jest.fn(() =>
     Promise.resolve({ entities: result.entities, raw: result.raw }),
   );
+  qb.getRawOne = jest.fn(() => Promise.resolve(result.rawOne ?? { count: '0', since: null }));
   qb.getCount = jest.fn(() => Promise.resolve(result.count ?? result.entities.length));
   return { qb, calls };
 };
@@ -114,10 +123,13 @@ const makeService = (
   const { qb, calls } = makeQb(options.qbResult ?? { entities: [], raw: [] });
   const repo = {
     createQueryBuilder: jest.fn(() => qb),
-    query: jest.fn((): Promise<unknown[]> => Promise.resolve([summaryRow])),
+    query: jest.fn(
+      (_sql?: unknown, _params?: unknown): Promise<unknown[]> => Promise.resolve([summaryRow]),
+    ),
     count: jest.fn(() => Promise.resolve(3)),
     findOne: jest.fn(() => Promise.resolve(options.findOne ?? null)),
     update: jest.fn(() => Promise.resolve({ affected: options.affected ?? 1 })),
+    exist: jest.fn(() => Promise.resolve(true)),
   };
   const realtime = {
     emitAgentOrdersChanged: jest.fn(),
@@ -793,5 +805,256 @@ describe('SalesAgentOrdersService · aviso a los dueños (sucursales)', () => {
     h.repo.query.mockResolvedValueOnce([{ user_id: 'x', company_name: 'X' }]);
     await h.service.record(20, record);
     expect(h.realtime.emitToUsers).not.toHaveBeenCalled();
+  });
+});
+
+describe('SalesAgentOrdersService.board', () => {
+  const at = (iso: string) => new Date(iso);
+  const pending = entity({ id: '1', status: 'pending', created_at: new Date() });
+  const taken = entity({ id: '2', status: 'taken', sale_invoice_id: '90' });
+  const changes = entity({
+    id: '3',
+    status: 'taken',
+    sale_invoice_id: '91',
+    customer_request: 'Cámbiame el café por té',
+    customer_request_at: at('2026-12-07T14:00:00Z'),
+  });
+  const closed = entity({ id: '4', status: 'taken', sale_invoice_id: '92', total: 25000 });
+  const raw = [
+    {},
+    { ticket_type: 'ORDER', ticket_number: 'PED-1' },
+    { ticket_type: 'ORDER', ticket_number: 'PED-2' },
+    {
+      ticket_type: 'SALE',
+      ticket_number: 'PED-3',
+      sale_number: 'VTA-9',
+      ticket_sold_at: '2026-12-07T15:00:00Z',
+    },
+  ];
+
+  const boardService = (signals: unknown[] = []) => {
+    const h = makeService({ qbResult: { entities: [pending, taken, changes, closed], raw } });
+    h.repo.query.mockImplementation((sql?: unknown) =>
+      Promise.resolve(sql === HEAT_SIGNALS_SQL ? signals : []),
+    );
+    return h;
+  };
+
+  it('reparte cada pedido en su columna con conteo y total', async () => {
+    const h = boardService();
+    const board = await h.service.board(7, {});
+    expect(board.columns.placed.items.map((o) => o.id)).toEqual([1]);
+    expect(board.columns.taken.items.map((o) => o.id)).toEqual([2]);
+    expect(board.columns.changes.items.map((o) => o.id)).toEqual([3]);
+    expect(board.columns.closed.items.map((o) => o.id)).toEqual([4]);
+    expect(board.columns.closed).toMatchObject({ count: 1, total: 25000 });
+    expect(board.columns.closed.items[0]).toMatchObject({
+      board_column: 'closed',
+      closed_at: '2026-12-07T15:00:00.000Z',
+      ticket: { number: 'VTA-9', type: 'SALE' },
+    });
+    expect(board.dismissed_count).toBe(3);
+  });
+
+  it('sin rango, "Cerrados" es de HOY (Colombia); con rango usa el dado', async () => {
+    const h = boardService();
+    const board = await h.service.board(7, {});
+    expect(board.from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(board.from).toBe(board.to);
+    // Alias para clientes viejos.
+    expect(board.closed_from).toBe(board.from);
+    expect(board.closed_to).toBe(board.to);
+
+    const ranged = await h.service.board(7, { from: '2026-12-01', to: '2026-12-07' });
+    expect(ranged).toMatchObject({ closed_from: '2026-12-01', closed_to: '2026-12-07' });
+  });
+
+  it('rango incompleto → 400', async () => {
+    const h = boardService();
+    await expect(h.service.board(7, { from: '2026-12-01' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it('el interés sale de UNA consulta de señales, solo para los por tomar', async () => {
+    const h = boardService([
+      {
+        order_id: '1',
+        recent_customer: '3',
+        after_order: '2',
+        last_customer_at: new Date().toISOString(),
+        recent_text: 'es urgente',
+        prior_taken: '0',
+        average_total: '18000',
+      },
+    ]);
+    const board = await h.service.board(7, {});
+    const heatCalls = h.repo.query.mock.calls.filter((call) => call[0] === HEAT_SIGNALS_SQL);
+    expect(heatCalls).toHaveLength(1);
+    expect(board.columns.placed.items[0].heat).toBe('hot');
+    expect(board.columns.placed.items[0].heat_reasons).toContain('Tiene prisa');
+    expect(board.columns.taken.items[0].heat).toBeUndefined();
+  });
+
+  it('si las señales fallan, el tablero sale igual (sin interés)', async () => {
+    const h = boardService();
+    h.repo.query.mockImplementation((sql?: unknown) =>
+      sql === HEAT_SIGNALS_SQL ? Promise.reject(new Error('boom')) : Promise.resolve([]),
+    );
+    const board = await h.service.board(7, {});
+    expect(board.columns.placed.items[0].heat).toBeUndefined();
+  });
+
+  it('sin pedidos por tomar no consulta señales', async () => {
+    const h = makeService({ qbResult: { entities: [taken], raw: [raw[1]] } });
+    await h.service.board(7, {});
+    expect(h.repo.query.mock.calls.some((call) => call[0] === HEAT_SIGNALS_SQL)).toBe(false);
+  });
+
+  it('cada columna muestra a lo sumo el tope, pero cuenta todo', async () => {
+    const many = Array.from({ length: BOARD_COLUMN_LIMIT + 5 }, (_, i) =>
+      entity({ id: String(i + 1), status: 'taken', total: 1000 }),
+    );
+    const h = makeService({ qbResult: { entities: many, raw: many.map(() => ({})) } });
+    const board = await h.service.board(7, {});
+    expect(board.columns.taken.items).toHaveLength(BOARD_COLUMN_LIMIT);
+    expect(board.columns.taken.count).toBe(BOARD_COLUMN_LIMIT + 5);
+    expect(board.columns.taken.total).toBe((BOARD_COLUMN_LIMIT + 5) * 1000);
+  });
+
+  it('el rango acota TODO el tablero por la fecha en que llegó a su columna', async () => {
+    const h = boardService();
+    await h.service.board(7, { from: '2026-12-01', to: '2026-12-07' });
+    const where = h.calls.find(
+      ([name, args]) => name === 'andWhere' && String(args[0]).includes('BETWEEN :boardStart'),
+    );
+    expect(where).toBeDefined();
+    expect(String(where?.[1][0])).toContain(BOARD_AT_SQL);
+    expect(
+      h.calls.some(
+        ([name, args]) =>
+          name === 'andWhere' && String(args[0]).includes("o.status IN ('pending', 'taken')"),
+      ),
+    ).toBe(true);
+  });
+
+  it('cada pedido trae `board_at` y cada columna se ordena por ella (reciente arriba)', async () => {
+    const older = entity({
+      id: '5',
+      status: 'pending',
+      created_at: new Date('2026-12-07T13:00:00Z'),
+    });
+    const newer = entity({
+      id: '6',
+      status: 'pending',
+      created_at: new Date('2026-12-07T16:00:00Z'),
+    });
+    const h = makeService({ qbResult: { entities: [older, newer], raw: [{}, {}] } });
+    const board = await h.service.board(7, {});
+    expect(board.columns.placed.items.map((o) => o.id)).toEqual([6, 5]);
+    expect(board.columns.placed.items[0].board_at).toBe('2026-12-07T16:00:00.000Z');
+  });
+
+  it('avisa cuántos pedidos ABIERTOS quedaron antes del rango y desde qué día', async () => {
+    const h = makeService({
+      qbResult: {
+        entities: [],
+        raw: [],
+        // 13:06 UTC del 31 oct = 8:06 en Bogotá.
+        rawOne: { count: '5', since: new Date('2026-10-31T13:06:03Z') },
+      },
+    });
+    const board = await h.service.board(7, {});
+    expect(board.earlier_open).toEqual({ count: 5, since: '2026-10-31' });
+    const earlierWhere = h.calls.find(
+      ([name, args]) => name === 'andWhere' && String(args[0]).includes('< :boardStart'),
+    );
+    expect(earlierWhere).toBeDefined();
+  });
+
+  it('sin abiertos anteriores: cero y sin fecha', async () => {
+    const h = boardService();
+    const board = await h.service.board(7, {});
+    expect(board.earlier_open).toEqual({ count: 0, since: null });
+  });
+
+  it('la búsqueda filtra el tablero', async () => {
+    const h = boardService();
+    await h.service.board(7, { search: 'Ana' });
+    expect(h.calls.filter(([name]) => name === 'andWhere').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('SalesAgentOrdersService.resolveRequest', () => {
+  it('marca la solicitud como atendida, con quién, y avisa en tiempo real', async () => {
+    const h = makeService({
+      qbResult: { entities: [entity({ status: 'taken' })], raw: [{}] },
+    });
+    h.repo.query.mockResolvedValueOnce([{ id: '10', reference: 'P-7B0F3C1E' }]);
+    await h.service.resolveRequest(7, 10, 3);
+    const [sql, params] = h.repo.query.mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toMatch(/SET customer_request_resolved_at = now\(\)/);
+    expect(params).toEqual(['10', '7', '3']);
+    expect(h.realtime.emitAgentOrdersChanged).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ reason: 'request_resolved', order_id: 10 }),
+    );
+  });
+
+  it('acepta la tupla [filas, conteo] de UPDATE…RETURNING', async () => {
+    const h = makeService({ qbResult: { entities: [entity()], raw: [{}] } });
+    h.repo.query.mockResolvedValueOnce([[{ id: '10', reference: 'P-1' }], 1]);
+    await expect(h.service.resolveRequest(7, 10, 3)).resolves.toMatchObject({ id: 10 });
+  });
+
+  it('sin solicitud abierta → 409, sin aviso', async () => {
+    const h = makeService();
+    h.repo.query.mockResolvedValueOnce([]);
+    await expect(h.service.resolveRequest(7, 10, 3)).rejects.toBeInstanceOf(ConflictException);
+    expect(h.realtime.emitAgentOrdersChanged).not.toHaveBeenCalled();
+  });
+
+  it('pedido de otro negocio o inexistente → 404', async () => {
+    const h = makeService();
+    h.repo.query.mockResolvedValueOnce([]);
+    h.repo.exist.mockResolvedValueOnce(false);
+    await expect(h.service.resolveRequest(7, 10, 3)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('SalesAgentOrdersService.onTicketsChanged', () => {
+  it('cobro/edición: resuelve la solicitud y avisa por cada pedido enlazado', async () => {
+    const h = makeService();
+    h.repo.query.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: '10', reference: 'P-1' }]);
+    await h.service.onTicketsChanged(7, [90, 90], true);
+    const [update, select] = h.repo.query.mock.calls as unknown as Array<[string, unknown[]]>;
+    expect(update[0]).toMatch(/customer_request_resolved_by_user_id = NULL/);
+    expect(update[1]).toEqual(['7', ['90']]);
+    expect(select[0]).toMatch(/sale_invoice_id = ANY/);
+    expect(h.realtime.emitAgentOrdersChanged).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({ reason: 'ticket_changed', order_id: 10 }),
+    );
+  });
+
+  it('solo refresco: no toca la solicitud', async () => {
+    const h = makeService();
+    h.repo.query.mockResolvedValueOnce([]);
+    await h.service.onTicketsChanged(7, [90], false);
+    expect(h.repo.query).toHaveBeenCalledTimes(1);
+    expect(String(h.repo.query.mock.calls[0][0])).toMatch(/^\s*SELECT/);
+    expect(h.realtime.emitAgentOrdersChanged).not.toHaveBeenCalled();
+  });
+
+  it('sin tickets válidos no consulta', async () => {
+    const h = makeService();
+    await h.service.onTicketsChanged(7, [0, Number.NaN], true);
+    expect(h.repo.query).not.toHaveBeenCalled();
+  });
+
+  it('nunca lanza', async () => {
+    const h = makeService();
+    h.repo.query.mockRejectedValueOnce(new Error('db'));
+    await expect(h.service.onTicketsChanged(7, [90], true)).resolves.toBeUndefined();
   });
 });

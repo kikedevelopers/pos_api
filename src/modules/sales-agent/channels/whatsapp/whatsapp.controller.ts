@@ -25,7 +25,8 @@ import { SkipSubscriptionCheck } from '@/modules/subscriptions/skip-subscription
 
 import { WhatsappHandlerService } from './whatsapp-handler.service';
 import { verifyWhatsappSignature } from './whatsapp-signature';
-import { parseWhatsappWebhook } from './whatsapp-webhook.parser';
+import { parseWhatsappEchoes, parseWhatsappWebhook } from './whatsapp-webhook.parser';
+import { WhatsappWindowService } from './whatsapp-window.service';
 
 /**
  * Webhook de WhatsApp (Cloud API de Meta). ÚNICO para toda la plataforma: Meta
@@ -49,6 +50,7 @@ export class WhatsappWebhookController {
   constructor(
     private readonly handler: WhatsappHandlerService,
     private readonly configService: ConfigService,
+    private readonly windows: WhatsappWindowService,
   ) {}
 
   private get config(): WhatsappConfig {
@@ -85,8 +87,13 @@ export class WhatsappWebhookController {
 
     const messages = parseWhatsappWebhook(body);
     if (messages.length > 0) {
-      // Sin await: respondemos 200 ya y procesamos en segundo plano.
-      void this.handler.process(messages);
+      // Sin await: respondemos 200 ya y procesamos en segundo plano. La ventana
+      // de 24 h se anota aunque el agente esté apagado (comprobantes, avisos).
+      void this.windows.noteInbound(messages).then(() => this.handler.process(messages));
+    }
+    const echoes = parseWhatsappEchoes(body);
+    if (echoes.length > 0) {
+      void this.handler.processEchoes(echoes);
     }
     return { received: true };
   }

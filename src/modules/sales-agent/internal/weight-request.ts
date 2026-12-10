@@ -90,11 +90,7 @@ export const readWeightRequested = (raw: unknown): WeightRequest | null => {
 };
 
 /** Mayúsculas y sin tildes, para leer la medida del nombre del catálogo. */
-const normalize = (text: string): string =>
-  text
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toUpperCase();
+const normalize = (text: string): string => text.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
 
 const decimal = (text: string): Big => new Big(text.replace(',', '.'));
 

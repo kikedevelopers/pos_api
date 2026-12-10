@@ -20,7 +20,7 @@ import { DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT } from '../entities/sales-bot-setting
 import type { AgentOrderView } from '../sales-agent-orders.service';
 import { SELLABLE_SQL } from './sellable-sql';
 import type { SessionKey } from './session-store';
-import type { ClosedOrder } from './types';
+import type { ClosedOrder, ProductPhoto } from './types';
 
 /** Datos del canal para etiquetar el pedido cerrado (quién y por dónde escribe). */
 export interface SellerToolContext {
@@ -49,7 +49,32 @@ export interface SellerToolContext {
   stockPolicy?: SalesBotStockPolicy;
   /** Mensajes fuera de tema antes de despedirse (0 = filtro apagado). Default: 3. */
   offTopicLimit?: number;
+  /**
+   * Fotos de esta respuesta (`show_product_photo`). Sin esto la herramienta
+   * no adjunta nada (p. ej. un canal que no envía fotos).
+   */
+  photos?: PhotoSelection;
 }
+
+/** Estado de las fotos de UNA respuesta del agente. */
+export interface PhotoSelection {
+  /** Las ya adjuntadas en esta respuesta (el agente las va sumando). */
+  picked: ProductPhoto[];
+  /** Productos cuya foto ya se envió hoy en este chat (no se repiten). */
+  sentToday: () => Promise<Set<number>>;
+}
+
+/** Máximo de fotos por respuesta. */
+export const MAX_PHOTOS_PER_REPLY = 3;
+
+/**
+ * Ruta de la foto de un producto: la suya, la del base si hereda
+ * (`use_parent_image`) o, si no tiene, la del base (mejor que nada).
+ */
+export const PHOTO_PATH_SQL = `COALESCE(
+  NULLIF(CASE WHEN p.use_parent_image AND p.parent_id IS NOT NULL THEN parent.image ELSE p.image END, ''),
+  NULLIF(parent.image, '')
+)`;
 
 const FAMILIES_NOTE =
   'Cada elemento de "families" es UN producto con TODAS sus presentaciones (libra, media libra, cuarto, paquete, gramo, caja...). Si el cliente no dijo la presentación, ofrécele las de consumo con su precio y pregúntale cuál prefiere; no escojas una sola. Habla de los productos con naturalidad (no copies el nombre del catálogo en mayúsculas ni con abreviaturas); para agregar al pedido usa el "id" de la presentación en set_cart_item.';
@@ -92,6 +117,8 @@ export interface SellerToolResult {
   notice?: string;
   /** El agente marcó el mensaje como fuera de tema (no reinicia el conteo). */
   offTopic?: boolean;
+  /** Foto a adjuntar a la respuesta (solo la pone show_product_photo). */
+  image?: ProductPhoto;
 }
 
 const num = (value: string | number | null | undefined): number => {
@@ -122,6 +149,8 @@ interface InventoryRow {
   packaging: string | null;
   packaging_value: string | null;
   prices: Array<{ name: string; sale_price: string }> | null;
+  /** El producto tiene foto (propia o del base). */
+  has_photo?: boolean;
   /** Ficha "Para el asistente" del producto base (solo en búsquedas por familia). */
   family_profile?: {
     description?: string;
@@ -185,6 +214,7 @@ export const familiesSql = (accessSql: string, matchedCte: string, rowLimitIdx: 
         cat.name AS category,
         pk.name  AS packaging,
         pk.value AS packaging_value,
+        (${PHOTO_PATH_SQL} IS NOT NULL) AS has_photo,
         (
           SELECT jsonb_agg(jsonb_build_object('name', pp.name, 'sale_price', pp.sale_price)
                  ORDER BY pp.id ASC)
@@ -272,6 +302,7 @@ export const groupFamilies = (
       packaging: row.packaging,
       ...(hideStock ? {} : { stock: availableStock(row) }),
       prices: mapPrices(row.prices),
+      ...(row.has_photo ? { has_photo: true } : {}),
     });
     families.set(familyId, family);
   }
@@ -325,6 +356,8 @@ export class SellerToolRunner {
         return this.cancelLastOrder(args, context);
       case 'flag_off_topic':
         return this.flagOffTopic(context);
+      case 'show_product_photo':
+        return this.showProductPhoto(args, context);
       default:
         return { response: { error: `Herramienta no disponible: ${call.name}` } };
     }
@@ -482,6 +515,7 @@ export class SellerToolRunner {
           | 'packaging'
           | 'packaging_value'
           | 'prices'
+          | 'has_photo'
         > & { units: string | null }
       >
     >(
@@ -496,6 +530,7 @@ export class SellerToolRunner {
         pk.name  AS packaging,
         pk.value AS packaging_value,
         COALESCE(sold.units, 0) AS units,
+        (${PHOTO_PATH_SQL} IS NOT NULL) AS has_photo,
         (
           SELECT jsonb_agg(jsonb_build_object('name', pp.name, 'sale_price', pp.sale_price)
                  ORDER BY pp.id ASC)
@@ -535,6 +570,7 @@ export class SellerToolRunner {
         ...(hideStock ? {} : { stock: availableStock(row) }),
         unitsSoldRecently: num(row.units),
         prices: mapPrices(row.prices),
+        ...(row.has_photo ? { has_photo: true } : {}),
       })),
       note: hideStock ? POPULAR_NOTE_OFFER_ALWAYS : POPULAR_NOTE_INFORM,
     };
@@ -674,6 +710,97 @@ export class SellerToolRunner {
       response: {
         status: strikes >= limit ? 'goodbye' : 'noted',
         message: offTopicToolMessage(strikes, limit),
+      },
+    };
+  }
+
+  /**
+   * Adjunta la foto de un producto a la respuesta. Valida que sea del negocio,
+   * vendible y con foto; no repite una foto ya adjuntada ni una enviada hoy en
+   * el chat, y no pasa de 3 por respuesta.
+   */
+  private async showProductPhoto(
+    args: Record<string, unknown>,
+    context: SellerToolContext,
+  ): Promise<SellerToolResult> {
+    const photos = context.photos;
+    if (!photos) {
+      return {
+        response: {
+          status: 'unavailable',
+          message: 'En este chat no se pueden enviar fotos. Describe el producto con palabras.',
+        },
+      };
+    }
+    const productId = Number(args.product_id);
+    if (!Number.isSafeInteger(productId) || productId <= 0) {
+      return {
+        response: {
+          status: 'invalid_product',
+          message:
+            'Falta el "id" del producto (lo da search_products). No se adjuntó ninguna foto.',
+        },
+      };
+    }
+    if (photos.picked.some((photo) => photo.product_id === productId)) {
+      return { response: { status: 'attached', message: 'Esa foto ya va con tu respuesta.' } };
+    }
+    if (photos.picked.length >= MAX_PHOTOS_PER_REPLY) {
+      return {
+        response: {
+          status: 'limit_reached',
+          message: `Ya van ${MAX_PHOTOS_PER_REPLY} fotos en esta respuesta; no se adjuntan más.`,
+        },
+      };
+    }
+
+    const access = accessibleProductsPredicate('p', context.companyId, 2);
+    const rows = await this.dataSource.query<
+      Array<{ id: string; name: string; path: string | null }>
+    >(
+      `
+      SELECT p.id, p.name, ${PHOTO_PATH_SQL} AS path
+      FROM products p
+      LEFT JOIN products parent ON parent.id = p.parent_id
+      WHERE p.id = $1::bigint
+        AND ${access.sql}
+        AND ${SELLABLE_SQL}
+      LIMIT 1
+      `,
+      [productId, ...access.params],
+    );
+    const row = rows[0];
+    if (!row) {
+      return {
+        response: {
+          status: 'not_found',
+          message: 'Ese producto no está en el catálogo del negocio. No se adjuntó foto.',
+        },
+      };
+    }
+    if (!row.path) {
+      return {
+        response: {
+          status: 'no_photo',
+          message: 'Ese producto no tiene foto. Responde sin mencionar fotos.',
+        },
+      };
+    }
+    if ((await photos.sentToday()).has(productId)) {
+      return {
+        response: {
+          status: 'already_sent',
+          message: 'Esa foto ya se la enviaste hoy al cliente; no la repitas.',
+        },
+      };
+    }
+    const image = { product_id: productId, path: row.path, name: row.name };
+    return {
+      image,
+      response: {
+        status: 'attached',
+        message:
+          'La foto se envía junto con tu respuesta. No digas "te envío la foto" ni la describas: responde normal.',
       },
     };
   }

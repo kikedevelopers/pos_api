@@ -7,6 +7,7 @@ import { CopyProductImageAction } from './actions/copy-product-image.action';
 import { PurgeExpiredProductImagesAction } from './actions/purge-expired-product-images.action';
 import { RemoveProductImageAction } from './actions/remove-product-image.action';
 import { ResolveProductImageUrlsAction } from './actions/resolve-product-image-urls.action';
+import { SetProductImageUrlAction } from './actions/set-product-image-url.action';
 import { UploadProductImageAction } from './actions/upload-product-image.action';
 import { UploadStandaloneImageAction } from './actions/upload-standalone-image.action';
 import { ImageProxySigner } from './image-proxy-signer.service';
@@ -40,10 +41,11 @@ import { ProductImagesService } from './product-images.service';
     UploadProductImageAction,
     UploadStandaloneImageAction,
     RemoveProductImageAction,
+    SetProductImageUrlAction,
     ResolveProductImageUrlsAction,
     CopyProductImageAction,
     PurgeExpiredProductImagesAction,
   ],
-  exports: [ProductImagesService, ProductImageUrlCache],
+  exports: [ProductImagesService, ProductImageUrlCache, ProductImageStorageService],
 })
 export class ProductImagesModule {}

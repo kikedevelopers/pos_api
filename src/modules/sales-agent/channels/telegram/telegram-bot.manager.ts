@@ -9,6 +9,9 @@ import { SalesBotTakeoverService } from '../../sales-bot-takeover.service';
 import { SalesAgentAccessService } from '@/modules/sales-agent-access/sales-agent-access.service';
 import { SellerSessionStore } from '../../internal/session-store';
 import { TelegramBotWorker } from './telegram-bot.worker';
+import { AgentChatLogService } from '../../agent-chat-log.service';
+import { ProductPhotoReader } from '../../product-photo-reader.service';
+import { ChatReplyCoalescer } from '../../internal/chat-reply-coalescer';
 
 /**
  * Orquestador MULTI-TENANT de los bots de Telegram. Mantiene un
@@ -37,6 +40,9 @@ export class TelegramBotManager implements OnModuleInit, OnModuleDestroy {
     private readonly botConfig: SalesBotConfigService,
     private readonly takeovers: SalesBotTakeoverService,
     private readonly access: SalesAgentAccessService,
+    private readonly chatLog: AgentChatLogService,
+    private readonly coalescer: ChatReplyCoalescer,
+    private readonly photos: ProductPhotoReader,
   ) {}
 
   private get envConfig(): SalesBotConfig {
@@ -147,9 +153,14 @@ export class TelegramBotManager implements OnModuleInit, OnModuleDestroy {
       agent: this.agent,
       sessions: this.sessions,
       takeovers: this.takeovers,
+      chatLog: this.chatLog,
+      coalescer: this.coalescer,
+      photos: this.photos,
     });
     this.workers.set(args.companyId, worker);
     worker.start();
+    // Caché caliente: el primer cliente tras un reinicio no espera de más.
+    void this.agent.warmUp(args.companyId);
   }
 
   private async stopWorker(companyId: number): Promise<void> {

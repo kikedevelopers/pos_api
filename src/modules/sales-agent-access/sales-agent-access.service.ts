@@ -3,7 +3,10 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
 import type { AiUsageKind } from '@/modules/ai/actions/ai-credits.action';
-import { INSERT_USAGE_EVENT_SQL } from '@/modules/ai/internal/ai-credits-sql';
+import {
+  INSERT_USAGE_EVENT_SQL,
+  INSERT_USAGE_EVENT_WITH_LATENCY_SQL,
+} from '@/modules/ai/internal/ai-credits-sql';
 import type { GeminiUsage } from '@/modules/ai/internal/gemini.types';
 
 /** Código del 403 cuando el agente no está habilitado para el negocio. */
@@ -67,13 +70,19 @@ export class SalesAgentAccessService {
     model: string;
     usage: GeminiUsage | undefined;
     rounds: number;
+    /** Cuánto tardó la respuesta completa (ms), si se midió. */
+    latencyMs?: number;
   }): Promise<void> {
     const usage = event.usage;
     if (!usage || (usage.total_tokens === 0 && event.rounds === 0)) {
       return;
     }
     try {
-      await this.dataSource.query(INSERT_USAGE_EVENT_SQL, [
+      const latency =
+        typeof event.latencyMs === 'number' && Number.isFinite(event.latencyMs)
+          ? Math.max(0, Math.round(event.latencyMs))
+          : null;
+      const params = [
         String(event.companyId),
         null,
         event.kind,
@@ -84,7 +93,12 @@ export class SalesAgentAccessService {
         usage.cached_tokens,
         usage.total_tokens,
         event.rounds,
-      ]);
+      ];
+      if (latency === null) {
+        await this.dataSource.query(INSERT_USAGE_EVENT_SQL, params);
+      } else {
+        await this.dataSource.query(INSERT_USAGE_EVENT_WITH_LATENCY_SQL, [...params, latency]);
+      }
     } catch (error) {
       this.logger.warn(
         { err: error, companyId: event.companyId, kind: event.kind },

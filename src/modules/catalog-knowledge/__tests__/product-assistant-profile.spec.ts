@@ -184,6 +184,7 @@ describe('SuggestAssistantProfileAction', () => {
       .mockResolvedValue({ text: '', parts: [], functionCalls: [], ...round });
     const gemini = {
       isEnabled: () => enabled,
+      isEnabledFor: async () => enabled,
       resolveModel: () => 'gemini-flash-lite-latest',
       streamRound,
     } as unknown as GeminiClient;
@@ -217,7 +218,13 @@ describe('SuggestAssistantProfileAction', () => {
   });
 
   it('registra el consumo como catalog_suggest (suma a la IA de la cuenta)', async () => {
-    const usage = { prompt_tokens: 80, output_tokens: 20, thoughts_tokens: 0, cached_tokens: 0, total_tokens: 100 };
+    const usage = {
+      prompt_tokens: 80,
+      output_tokens: 20,
+      thoughts_tokens: 0,
+      cached_tokens: 0,
+      total_tokens: 100,
+    };
     const { action, recordUsage } = makeAction(productRow, { text: '{"description":"x"}', usage });
     await action.execute(COMPANY, 5);
     expect(recordUsage).toHaveBeenCalledWith({

@@ -25,6 +25,14 @@ export interface WhatsappConfig {
   accessToken: string;
   /** Versión de la Graph API (ej. "v21.0"). */
   graphApiVersion: string;
+  /** Id de la app de Meta (público). Necesario para "Conectar WhatsApp". */
+  appId?: string;
+  /** Id de la configuración de registro insertado (Facebook Login for Business). */
+  signupConfigId?: string;
+  /** Página pública que abre el registro insertado. */
+  connectPageUrl?: string;
+  /** Secreto para cifrar los tokens de cada negocio (el mismo de las llaves de IA). */
+  tokenSecret?: string;
 }
 
 export default registerAs<WhatsappConfig>('whatsapp', () => ({
@@ -32,4 +40,10 @@ export default registerAs<WhatsappConfig>('whatsapp', () => ({
   verifyToken: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() ?? '',
   accessToken: process.env.WHATSAPP_ACCESS_TOKEN?.trim() ?? '',
   graphApiVersion: process.env.WHATSAPP_GRAPH_API_VERSION?.trim() || 'v21.0',
+  appId: process.env.WHATSAPP_APP_ID?.trim() ?? '',
+  signupConfigId: process.env.WHATSAPP_SIGNUP_CONFIG_ID?.trim() ?? '',
+  connectPageUrl:
+    process.env.WHATSAPP_CONNECT_PAGE_URL?.trim() ||
+    'https://placepos.kikedevs.com/conectar-whatsapp',
+  tokenSecret: process.env.AI_KEYS_ENCRYPTION_SECRET?.trim() ?? '',
 }));

@@ -7,7 +7,7 @@ import { AdminLevelGuard } from '@/common/guards/admin-level.guard';
 import type { AuthUser } from '@/common/types/jwt-payload.type';
 import { SalesAgentEnabledGuard } from '@/modules/sales-agent-access/sales-agent-enabled.guard';
 
-import { DraftFollowUpDto, RecordFollowUpDto } from './dto/follow-ups.dto';
+import { DraftFollowUpDto, RecordFollowUpDto, SendFollowUpDto } from './dto/follow-ups.dto';
 import {
   FollowUpService,
   type FollowUpAvailability,
@@ -20,8 +20,8 @@ import {
  * Clientes). Feature CLOUD con el mismo gating del agente: nivel admin y agente
  * habilitado para el negocio.
  *
- * El servidor NUNCA envía: redacta (`draft`) y registra lo que el escritorio ya
- * envió por el WhatsApp del negocio (`record`).
+ * Redacta (`draft`) y registra. Con WhatsApp por QR envía el escritorio
+ * (`record`); con la conexión directa con Meta envía el servidor (`send`).
  */
 @ApiTags('sales-agent-follow-ups')
 @ApiBearerAuth('bearer')
@@ -54,6 +54,16 @@ export class FollowUpController {
     @CurrentCompany() companyId: number,
   ): Promise<FollowUpDraftResult> {
     return this.followUps.draft(companyId, dto.customer_id, dto.previous_messages ?? []);
+  }
+
+  @Post('send')
+  @ApiOperation({ summary: 'Envía el seguimiento por la conexión directa con Meta y lo registra.' })
+  send(
+    @Body() dto: SendFollowUpDto,
+    @CurrentCompany() companyId: number,
+    @CurrentUser() user: AuthUser,
+  ): Promise<FollowUpView> {
+    return this.followUps.send(companyId, user, dto);
   }
 
   @Post()
