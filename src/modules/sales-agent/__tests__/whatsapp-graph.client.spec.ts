@@ -36,6 +36,28 @@ describe('WhatsappGraphClient', () => {
     ).rejects.toThrow(WhatsappGraphError);
   });
 
+  it.each(['smb_app_state_sync', 'history'] as const)(
+    'pide la sincronización %s del número',
+    async (syncType) => {
+      const spy = mockFetch(reply({ request_id: 'r' }));
+      await client.requestSmbSync('3', 'T', syncType);
+      expect(String(spy.mock.calls[0][0])).toContain('/v21.0/3/smb_app_data');
+      expect(spy.mock.calls[0][1]?.method).toBe('POST');
+      expect(JSON.parse(spy.mock.calls[0][1]?.body as string)).toEqual({
+        messaging_product: 'whatsapp',
+        sync_type: syncType,
+      });
+    },
+  );
+
+  it('si Meta rechaza la sincronización, lo informa con su estado', async () => {
+    mockFetch(reply({ error: { message: 'Ya se pidió', code: 100 } }, 400));
+    await expect(client.requestSmbSync('3', 'T', 'history')).rejects.toMatchObject({
+      status: 400,
+      code: 100,
+    });
+  });
+
   it('lista los números y descarta los que no traen id', async () => {
     mockFetch(reply({ data: [{ id: '1', display_phone_number: '+57' }, {}] }));
     await expect(client.listPhoneNumbers('2', 'T')).resolves.toEqual([

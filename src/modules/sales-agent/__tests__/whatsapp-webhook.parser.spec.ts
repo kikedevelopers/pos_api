@@ -216,3 +216,36 @@ describe('parseWhatsappEchoes', () => {
     expect(parseWhatsappWebhook(wrap(value, 'smb_message_echoes'))).toEqual([]);
   });
 });
+
+describe('parseWhatsappWebhook: lo que llega al sincronizar no se contesta', () => {
+  const event = (field: string, value: object) => ({
+    object: 'whatsapp_business_account',
+    entry: [
+      {
+        changes: [{ field, value: { metadata: { phone_number_id: '111222333' }, ...value } }],
+      },
+    ],
+  });
+  const oldMessages = [
+    { from: '573009998877', id: 'wamid.OLD1', type: 'text', text: { body: 'pedido viejo' } },
+    { from: '573009998877', id: 'wamid.OLD2', type: 'audio', audio: { id: 'media-1' } },
+  ];
+
+  it('ignora mensajes antiguos del historial aunque vengan en `messages`', () => {
+    expect(parseWhatsappWebhook(event('history', { messages: oldMessages }))).toEqual([]);
+    expect(parseWhatsappEchoes(event('history', { messages: oldMessages }))).toEqual([]);
+  });
+
+  it.each([
+    ['history', { history: [{ threads: [] }] }],
+    ['smb_app_state_sync', { state_sync: [{ type: 'contact' }] }],
+    ['account_update', { event: 'PARTNER_ADDED' }],
+  ])('acepta %s sin producir mensajes ni romperse', (field, value) => {
+    expect(parseWhatsappWebhook(event(field, value))).toEqual([]);
+    expect(parseWhatsappEchoes(event(field, value))).toEqual([]);
+  });
+
+  it('sigue leyendo los mensajes nuevos', () => {
+    expect(parseWhatsappWebhook(event('messages', { messages: oldMessages }))).toHaveLength(2);
+  });
+});

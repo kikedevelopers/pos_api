@@ -15,6 +15,16 @@ export interface ConnectSession {
   expires_at: number;
 }
 
+/**
+ * Clave con la que se firma el pase. El pase identifica al negocio por su id, y
+ * ese id solo significa algo en la base que lo emitió: dos servidores (local y
+ * producción) comparten la app de Meta, así que la clave incluye el secreto
+ * propio de cada servidor. Sin esto, producción aceptaba un pase creado en local
+ * y conectaba el WhatsApp al negocio que allí tuviera ese mismo id.
+ */
+export const connectSessionKey = (appSecret: string, serverSecret: string): string =>
+  appSecret && serverSecret ? `${appSecret}:${serverSecret}` : '';
+
 const signature = (body: string, secret: string): string =>
   createHmac('sha256', secret).update(`${PURPOSE}.${body}`).digest('base64url');
 

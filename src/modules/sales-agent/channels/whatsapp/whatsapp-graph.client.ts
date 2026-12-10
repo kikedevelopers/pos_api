@@ -28,6 +28,9 @@ export interface WhatsappAccessToken {
   expires_in: number | null;
 }
 
+/** Lo que se pide sincronizar de un número que sigue en la app del teléfono. */
+export type WhatsappSmbSyncType = 'smb_app_state_sync' | 'history';
+
 const REQUEST_TIMEOUT_MS = 20_000;
 
 export class WhatsappGraphClient {
@@ -99,6 +102,22 @@ export class WhatsappGraphClient {
       method: 'POST',
       token,
       json: { messaging_product: 'whatsapp', pin },
+    });
+  }
+
+  /**
+   * Pide los contactos o el historial de un número con coexistencia. Meta exige
+   * pedir ambos en las 24 h siguientes a la conexión, y solo acepta cada uno una vez.
+   */
+  async requestSmbSync(
+    phoneNumberId: string,
+    token: string,
+    syncType: WhatsappSmbSyncType,
+  ): Promise<void> {
+    await this.request(`/${encodeURIComponent(phoneNumberId)}/smb_app_data`, {
+      method: 'POST',
+      token,
+      json: { messaging_product: 'whatsapp', sync_type: syncType },
     });
   }
 
