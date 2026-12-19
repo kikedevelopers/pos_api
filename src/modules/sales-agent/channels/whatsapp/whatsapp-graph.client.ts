@@ -36,7 +36,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 export class WhatsappGraphClient {
   private readonly base: string;
 
-  constructor(apiVersion: string = 'v21.0') {
+  constructor(apiVersion: string = 'v25.0') {
     this.base = `https://graph.facebook.com/${apiVersion}`;
   }
 

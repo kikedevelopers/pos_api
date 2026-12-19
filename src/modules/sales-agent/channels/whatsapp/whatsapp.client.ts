@@ -15,7 +15,7 @@ export class WhatsappClient {
   private readonly logger = new Logger(WhatsappClient.name);
   private readonly base: string;
 
-  constructor(private readonly apiVersion: string = 'v21.0') {
+  constructor(private readonly apiVersion: string = 'v25.0') {
     this.base = `https://graph.facebook.com/${this.apiVersion}`;
   }
 
