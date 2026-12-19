@@ -82,6 +82,10 @@ export function parseWhatsappWebhook(body: unknown): WhatsappIncomingMessage[] {
   for (const entry of typed.entry) {
     if (!Array.isArray(entry?.changes)) continue;
     for (const change of entry.changes) {
+      // `history` también trae `messages`: son viejos y no se contestan.
+      if (change?.field && change.field !== 'messages') {
+        continue;
+      }
       const value = change?.value;
       const phoneNumberId = value?.metadata?.phone_number_id;
       if (!phoneNumberId || !Array.isArray(value?.messages)) continue;

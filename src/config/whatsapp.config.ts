@@ -23,7 +23,7 @@ export interface WhatsappConfig {
   verifyToken: string;
   /** Token de acceso compartido para enviar mensajes (Graph API). */
   accessToken: string;
-  /** Versión de la Graph API (ej. "v21.0"). */
+  /** Versión de la Graph API (ej. "v25.0"). */
   graphApiVersion: string;
   /** Id de la app de Meta (público). Necesario para "Conectar WhatsApp". */
   appId?: string;
@@ -39,7 +39,7 @@ export default registerAs<WhatsappConfig>('whatsapp', () => ({
   appSecret: process.env.WHATSAPP_APP_SECRET?.trim() ?? '',
   verifyToken: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() ?? '',
   accessToken: process.env.WHATSAPP_ACCESS_TOKEN?.trim() ?? '',
-  graphApiVersion: process.env.WHATSAPP_GRAPH_API_VERSION?.trim() || 'v21.0',
+  graphApiVersion: process.env.WHATSAPP_GRAPH_API_VERSION?.trim() || 'v25.0',
   appId: process.env.WHATSAPP_APP_ID?.trim() ?? '',
   signupConfigId: process.env.WHATSAPP_SIGNUP_CONFIG_ID?.trim() ?? '',
   connectPageUrl:

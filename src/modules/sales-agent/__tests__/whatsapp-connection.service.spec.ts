@@ -3,7 +3,10 @@ import type { DataSource, Repository } from 'typeorm';
 
 import type { WhatsappConfig } from '@/config/whatsapp.config';
 
-import { signConnectSession } from '../channels/whatsapp/whatsapp-connect-session';
+import {
+  connectSessionKey,
+  signConnectSession,
+} from '../channels/whatsapp/whatsapp-connect-session';
 import { WhatsappConnectionService } from '../channels/whatsapp/whatsapp-connection.service';
 import {
   WhatsappGraphError,
@@ -13,6 +16,7 @@ import { resolveWhatsappToken, sealWhatsappToken } from '../channels/whatsapp/wh
 import type { SalesBotConfigEntity } from '../entities/sales-bot-config.entity';
 
 const SECRET = 'x'.repeat(40);
+const SESSION_KEY = connectSessionKey('app-secret', SECRET);
 
 const config: WhatsappConfig = {
   appSecret: 'app-secret',
@@ -73,17 +77,23 @@ const setup = (
     subscribeApp: jest.fn().mockResolvedValue(undefined),
     unsubscribeApp: jest.fn().mockResolvedValue(undefined),
     registerPhone: jest.fn().mockResolvedValue(undefined),
+    requestSmbSync: jest.fn().mockResolvedValue(undefined),
     createTemplate: jest.fn().mockResolvedValue(undefined),
     uploadTemplateSample: jest.fn().mockResolvedValue('HANDLE'),
   };
+  const wait = jest.fn().mockResolvedValue(undefined);
   class TestService extends WhatsappConnectionService {
+    protected wait(ms: number): Promise<void> {
+      return wait(ms) as Promise<void>;
+    }
+
     protected createGraphClient(): WhatsappGraphClient {
       return graph as unknown as WhatsappGraphClient;
     }
   }
   const service = new TestService(repo, configService, dataSource);
-  const session = signConnectSession({ company_id: 7, user_id: 4 }, 'app-secret').token;
-  return { service, graph, save, findOne, session };
+  const session = signConnectSession({ company_id: 7, user_id: 4 }, SESSION_KEY).token;
+  return { service, graph, save, findOne, session, wait };
 };
 
 const input = (session: string, overrides: object = {}) => ({
@@ -259,7 +269,7 @@ describe('WhatsappConnectionService.complete', () => {
     const h = setup();
     const old = signConnectSession(
       { company_id: 7, user_id: 4 },
-      'app-secret',
+      SESSION_KEY,
       Date.now() - 60 * 60_000,
     ).token;
     await expect(h.service.complete(input(old))).rejects.toThrow('El enlace venció');
@@ -291,5 +301,104 @@ describe('WhatsappConnectionService.disconnect', () => {
     const h = setup({ row: connectedRow({ whatsapp_connected_at: null }) });
     await h.service.disconnect(7);
     expect(h.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('WhatsappConnectionService: el pase solo vale en el servidor que lo creó', () => {
+  const OTHER_SERVER = { tokenSecret: 'y'.repeat(40) };
+  const tokenOf = (url: string): string => url.split('#')[1];
+
+  it('otro servidor con la MISMA app de Meta lo rechaza y no toca ningún negocio', async () => {
+    const local = setup();
+    const production = setup({ config: OTHER_SERVER });
+    const token = tokenOf(local.service.createSession(13, 4).url);
+
+    await expect(production.service.sessionInfo(token)).rejects.toMatchObject({
+      response: { code: 'WHATSAPP_CONNECT_SESSION_EXPIRED' },
+    });
+    await expect(production.service.complete(input(token))).rejects.toMatchObject({
+      response: { code: 'WHATSAPP_CONNECT_SESSION_EXPIRED' },
+    });
+    expect(production.graph.exchangeCode).not.toHaveBeenCalled();
+    expect(production.save).not.toHaveBeenCalled();
+  });
+
+  it('el servidor que lo creó sí lo acepta', async () => {
+    const { service } = setup();
+    const token = tokenOf(service.createSession(13, 4).url);
+    await expect(service.sessionInfo(token)).resolves.toMatchObject({
+      business_name: 'Granero La 21',
+    });
+  });
+
+  it('un pase firmado solo con la clave de la app de Meta ya no sirve', async () => {
+    const { service } = setup();
+    const legacy = signConnectSession({ company_id: 7, user_id: 4 }, 'app-secret').token;
+    await expect(service.sessionInfo(legacy)).rejects.toMatchObject({
+      response: { code: 'WHATSAPP_CONNECT_SESSION_EXPIRED' },
+    });
+  });
+});
+
+describe('WhatsappConnectionService: sincronización de un número con coexistencia', () => {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const requested = (h: ReturnType<typeof setup>) =>
+    h.graph.requestSmbSync.mock.calls.map((call: unknown[]) => call[2]);
+
+  it('al conectar pide contactos y después historial, con el token del negocio', async () => {
+    const h = setup();
+    await h.service.complete(input(h.session, { coexistence: true }));
+    await flush();
+    expect(h.graph.requestSmbSync.mock.calls).toEqual([
+      ['111111', 'tenant-token', 'smb_app_state_sync'],
+      ['111111', 'tenant-token', 'history'],
+    ]);
+  });
+
+  it('un número sin coexistencia no se sincroniza', async () => {
+    const h = setup();
+    await h.service.complete(input(h.session));
+    await flush();
+    expect(h.graph.requestSmbSync).not.toHaveBeenCalled();
+  });
+
+  it('si la conexión no se guarda, no se gasta la sincronización', async () => {
+    const h = setup();
+    h.save.mockRejectedValue({ code: '23505' });
+    await expect(h.service.complete(input(h.session, { coexistence: true }))).rejects.toThrow();
+    await flush();
+    expect(h.graph.requestSmbSync).not.toHaveBeenCalled();
+  });
+
+  it('que Meta la rechace no tumba la conexión', async () => {
+    const h = setup();
+    h.graph.requestSmbSync.mockRejectedValue(new WhatsappGraphError('Ya se pidió', 400));
+    await expect(
+      h.service.complete(input(h.session, { coexistence: true })),
+    ).resolves.toMatchObject({ connected: true });
+  });
+
+  it('un rechazo de Meta no se reintenta, pero igual pide el historial', async () => {
+    const h = setup();
+    h.graph.requestSmbSync.mockRejectedValueOnce(new WhatsappGraphError('No aplica', 400));
+    await h.service.syncPhoneAppData('111111', 't', 7);
+    expect(requested(h)).toEqual(['smb_app_state_sync', 'history']);
+    expect(h.wait).not.toHaveBeenCalled();
+  });
+
+  it('un fallo pasajero se reintenta antes de seguir', async () => {
+    const h = setup();
+    h.graph.requestSmbSync.mockRejectedValueOnce(new WhatsappGraphError('Sin red', 502));
+    await h.service.syncPhoneAppData('111111', 't', 7);
+    expect(requested(h)).toEqual(['smb_app_state_sync', 'smb_app_state_sync', 'history']);
+    expect(h.wait).toHaveBeenCalledTimes(1);
+  });
+
+  it('se rinde tras tres intentos por cada una, sin lanzar', async () => {
+    const h = setup();
+    h.graph.requestSmbSync.mockRejectedValue(new WhatsappGraphError('Caído', 503));
+    await expect(h.service.syncPhoneAppData('111111', 't', 7)).resolves.toBeUndefined();
+    expect(h.graph.requestSmbSync).toHaveBeenCalledTimes(6);
+    expect(h.wait).toHaveBeenCalledTimes(4);
   });
 });

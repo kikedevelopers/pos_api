@@ -18,11 +18,16 @@ import { isUsableSecret } from '@/modules/ai-providers/internal/secret-box';
 
 import { rowsOf } from '../../agent-chat-log.service';
 import { SALES_BOT_CHANNELS, SalesBotConfigEntity } from '../../entities/sales-bot-config.entity';
-import { readConnectSession, signConnectSession } from './whatsapp-connect-session';
+import {
+  connectSessionKey,
+  readConnectSession,
+  signConnectSession,
+} from './whatsapp-connect-session';
 import {
   WhatsappGraphClient,
   WhatsappGraphError,
   type WhatsappPhoneNumber,
+  type WhatsappSmbSyncType,
 } from './whatsapp-graph.client';
 import {
   TICKET_SAMPLE_PNG_BASE64,
@@ -33,6 +38,12 @@ import { resolveWhatsappToken, sealWhatsappToken } from './whatsapp-token';
 
 /** Con menos de estos días para vencer, la app pide reconectar. */
 export const RECONNECT_WARNING_DAYS = 7;
+
+/** En este orden los pide Meta: primero contactos, después historial. */
+const SMB_SYNC_TYPES: WhatsappSmbSyncType[] = ['smb_app_state_sync', 'history'];
+/** Intentos por sincronización cuando Meta falla de forma pasajera. */
+const SMB_SYNC_ATTEMPTS = 3;
+const SMB_SYNC_RETRY_MS = 5_000;
 
 export interface WhatsappConnectionStatus {
   /** El servidor tiene Meta configurado: se ofrece "Conectar WhatsApp". */
@@ -82,6 +93,10 @@ export class WhatsappConnectionService {
     return this.configService.getOrThrow<WhatsappConfig>('whatsapp');
   }
 
+  private get sessionKey(): string {
+    return connectSessionKey(this.config.appSecret, this.config.tokenSecret ?? '');
+  }
+
   isAvailable(): boolean {
     const { appId, appSecret, signupConfigId, tokenSecret } = this.config;
     return Boolean(appId && appSecret && signupConfigId && isUsableSecret(tokenSecret));
@@ -113,7 +128,7 @@ export class WhatsappConnectionService {
     this.assertAvailable();
     const { token, expires_at } = signConnectSession(
       { company_id: companyId, user_id: userId },
-      this.config.appSecret,
+      this.sessionKey,
     );
     // En el fragmento (#): no viaja a ningún servidor ni queda en sus logs.
     return {
@@ -203,6 +218,9 @@ export class WhatsappConnectionService {
     }
     // Las plantillas no bloquean la conexión (Meta las revisa aparte).
     void this.ensureTemplates(wabaId, access.access_token);
+    if (coexistence) {
+      void this.syncPhoneAppData(phone.id, access.access_token, companyId);
+    }
     return this.toStatus(saved);
   }
 
@@ -232,6 +250,33 @@ export class WhatsappConnectionService {
     return this.toStatus(await this.repo.save(entity));
   }
 
+  /**
+   * Sincronización obligatoria de un número con coexistencia. Nunca lanza: la
+   * conexión ya quedó hecha; si Meta la rechaza queda en el log.
+   */
+  async syncPhoneAppData(phoneNumberId: string, token: string, companyId: number): Promise<void> {
+    const graph = this.createGraphClient();
+    for (const syncType of SMB_SYNC_TYPES) {
+      for (let attempt = 1; attempt <= SMB_SYNC_ATTEMPTS; attempt += 1) {
+        try {
+          await graph.requestSmbSync(phoneNumberId, token, syncType);
+          break;
+        } catch (error) {
+          // Un rechazo de Meta (4xx) no cambia al insistir.
+          const transient = error instanceof WhatsappGraphError && error.status >= 500;
+          if (!transient || attempt === SMB_SYNC_ATTEMPTS) {
+            this.logger.error(
+              { err: error, companyId, syncType },
+              'Meta no aceptó la sincronización del número; hay 24 h desde la conexión.',
+            );
+            break;
+          }
+          await this.wait(SMB_SYNC_RETRY_MS * attempt);
+        }
+      }
+    }
+  }
+
   /** Crea las plantillas del negocio. Nunca lanza: si ya existen o fallan, deja log. */
   async ensureTemplates(wabaId: string, token: string): Promise<void> {
     const graph = this.createGraphClient();
@@ -253,6 +298,11 @@ export class WhatsappConnectionService {
     }
   }
 
+  /** Pausa entre reintentos (se sustituye en las pruebas). */
+  protected wait(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   /** Fábrica del cliente (se sustituye en las pruebas). */
   protected createGraphClient(): WhatsappGraphClient {
     return new WhatsappGraphClient(this.config.graphApiVersion);
@@ -269,8 +319,7 @@ export class WhatsappConnectionService {
     const expiresAt = connected ? (entity?.whatsapp_token_expires_at ?? null) : null;
     const unreadable = connected && !resolveWhatsappToken(entity, this.config);
     const expiring =
-      expiresAt !== null &&
-      expiresAt.getTime() - Date.now() < RECONNECT_WARNING_DAYS * 86_400_000;
+      expiresAt !== null && expiresAt.getTime() - Date.now() < RECONNECT_WARNING_DAYS * 86_400_000;
     return {
       available: this.isAvailable(),
       connected,
@@ -294,7 +343,7 @@ export class WhatsappConnectionService {
 
   private readSession(token: string): { company_id: number; user_id: number } {
     this.assertAvailable();
-    const session = readConnectSession(token, this.config.appSecret);
+    const session = readConnectSession(token, this.sessionKey);
     if (!session) {
       throw new UnauthorizedException({
         code: 'WHATSAPP_CONNECT_SESSION_EXPIRED',
@@ -327,8 +376,8 @@ export class WhatsappConnectionService {
 export const isMetaConnected = (entity: SalesBotConfigEntity | null | undefined): boolean =>
   Boolean(
     entity?.whatsapp_connected_at &&
-      entity.whatsapp_phone_number_id &&
-      entity.whatsapp_access_token,
+    entity.whatsapp_phone_number_id &&
+    entity.whatsapp_access_token,
   );
 
 const pickPhone = (
