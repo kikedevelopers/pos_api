@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 
 import { chunkText } from '../telegram/telegram.client';
+import { recordSendFailure } from './whatsapp-send-health';
 
 /**
  * Cliente mínimo de la WhatsApp Cloud API (Graph API) sobre `fetch`. Solo lo
@@ -191,6 +192,7 @@ export class WhatsappClient {
           { status: response.status, detail, phoneNumberId },
           'WhatsApp respondió con error al enviar',
         );
+        recordSendFailure(phoneNumberId, errorCodeOf(detail));
         return false;
       }
       return true;
@@ -200,6 +202,12 @@ export class WhatsappClient {
     }
   }
 }
+
+/** Código numérico del error de Graph, si lo trae. */
+const errorCodeOf = (detail: unknown): number | undefined => {
+  const code = (detail as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'number' ? code : undefined;
+};
 
 /** Lee el cuerpo de error de Graph sin reventar si no es JSON. */
 const safeErrorBody = async (response: Response): Promise<unknown> => {

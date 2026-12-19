@@ -23,17 +23,18 @@ const client = new WhatsappGraphClient('v21.0');
 describe('WhatsappGraphClient', () => {
   it('canjea el código', async () => {
     const spy = mockFetch(reply({ access_token: 'T', expires_in: 0 }));
-    await expect(
-      client.exchangeCode({ appId: '1', appSecret: 's', code: 'c' }),
-    ).resolves.toEqual({ access_token: 'T', expires_in: null });
+    await expect(client.exchangeCode({ appId: '1', appSecret: 's', code: 'c' })).resolves.toEqual({
+      access_token: 'T',
+      expires_in: null,
+    });
     expect(String(spy.mock.calls[0][0])).toContain('/v21.0/oauth/access_token?client_id=1');
   });
 
   it('sin token en la respuesta es un error', async () => {
     mockFetch(reply({}));
-    await expect(
-      client.exchangeCode({ appId: '1', appSecret: 's', code: 'c' }),
-    ).rejects.toThrow(WhatsappGraphError);
+    await expect(client.exchangeCode({ appId: '1', appSecret: 's', code: 'c' })).rejects.toThrow(
+      WhatsappGraphError,
+    );
   });
 
   it.each(['smb_app_state_sync', 'history'] as const)(
@@ -56,6 +57,31 @@ describe('WhatsappGraphClient', () => {
       status: 400,
       code: 100,
     });
+  });
+
+  it('lee el estado del nombre del número', async () => {
+    const spy = mockFetch(reply({ name_status: 'APPROVED', new_name_status: 'NONE' }));
+    await expect(client.getNameState('3', 'T')).resolves.toEqual({
+      name_status: 'APPROVED',
+      new_name_status: 'NONE',
+    });
+    expect(String(spy.mock.calls[0][0])).toContain('/v21.0/3?fields=name_status,new_name_status');
+  });
+
+  it('si Meta no informa el estado del nombre, devuelve nulos', async () => {
+    mockFetch(reply({}));
+    await expect(client.getNameState('3', 'T')).resolves.toEqual({
+      name_status: null,
+      new_name_status: null,
+    });
+  });
+
+  it('fija el PIN de verificación en dos pasos del número', async () => {
+    const spy = mockFetch(reply({ success: true }));
+    await client.setTwoStepPin('3', 'T', '123456');
+    expect(String(spy.mock.calls[0][0])).toContain('/v21.0/3');
+    expect(spy.mock.calls[0][1]?.method).toBe('POST');
+    expect(spy.mock.calls[0][1]?.body).toBe('{"pin":"123456"}');
   });
 
   it('lista los números y descarta los que no traen id', async () => {

@@ -82,17 +82,19 @@ describe('webhook de WhatsApp', () => {
     const process = jest.fn().mockResolvedValue(undefined);
     const processEchoes = jest.fn().mockResolvedValue(undefined);
     const noteInbound = jest.fn().mockResolvedValue(undefined);
+    const handleNameDecision = jest.fn().mockResolvedValue(undefined);
     const controller = new WhatsappWebhookController(
       { process, processEchoes } as unknown as WhatsappHandlerService,
       { getOrThrow: () => ({ appSecret: secret }) } as unknown as ConfigService,
       { noteInbound } as unknown as WhatsappWindowService,
+      { handleNameDecision } as unknown as WhatsappConnectionService,
     );
     const send = (body: unknown, signWith = secret) => {
       const rawBody = Buffer.from(JSON.stringify(body));
       const signature = `sha256=${createHmac('sha256', signWith).update(rawBody).digest('hex')}`;
       return controller.receive({ rawBody } as never, body, signature);
     };
-    return { send, process, processEchoes, noteInbound };
+    return { send, process, processEchoes, noteInbound, handleNameDecision };
   };
   const event = (field: string, value: object) => ({
     entry: [{ changes: [{ field, value: { metadata: { phone_number_id: '111' }, ...value } }] }],
@@ -120,10 +122,32 @@ describe('webhook de WhatsApp', () => {
     expect(h.process).not.toHaveBeenCalled();
   });
 
+  it('entrega la aprobación del nombre a la conexión, sin tratarla como mensaje', () => {
+    const h = make();
+    h.send({
+      entry: [
+        {
+          id: 'waba-9',
+          changes: [{ field: 'phone_number_name_update', value: { decision: 'APPROVED' } }],
+        },
+      ],
+    });
+    expect(h.handleNameDecision).toHaveBeenCalledWith({ wabaId: 'waba-9', decision: 'APPROVED' });
+    expect(h.process).not.toHaveBeenCalled();
+    expect(h.processEchoes).not.toHaveBeenCalled();
+  });
+
+  it('un mensaje normal no toca el nombre del número', () => {
+    const h = make();
+    h.send(event('messages', {}));
+    expect(h.handleNameDecision).not.toHaveBeenCalled();
+  });
+
   it('con firma ajena no procesa nada', () => {
     const h = make();
     expect(() => h.send(event('messages', {}), 'otro')).toThrow('Firma');
     expect(h.noteInbound).not.toHaveBeenCalled();
     expect(h.processEchoes).not.toHaveBeenCalled();
+    expect(h.handleNameDecision).not.toHaveBeenCalled();
   });
 });

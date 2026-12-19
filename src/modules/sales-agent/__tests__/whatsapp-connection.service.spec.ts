@@ -7,11 +7,15 @@ import {
   connectSessionKey,
   signConnectSession,
 } from '../channels/whatsapp/whatsapp-connect-session';
-import { WhatsappConnectionService } from '../channels/whatsapp/whatsapp-connection.service';
+import {
+  WhatsappConnectionService,
+  mapNameStatus,
+} from '../channels/whatsapp/whatsapp-connection.service';
 import {
   WhatsappGraphError,
   type WhatsappGraphClient,
 } from '../channels/whatsapp/whatsapp-graph.client';
+import { clearSendFailures, recordSendFailure } from '../channels/whatsapp/whatsapp-send-health';
 import { resolveWhatsappToken, sealWhatsappToken } from '../channels/whatsapp/whatsapp-token';
 import type { SalesBotConfigEntity } from '../entities/sales-bot-config.entity';
 
@@ -78,6 +82,8 @@ const setup = (
     unsubscribeApp: jest.fn().mockResolvedValue(undefined),
     registerPhone: jest.fn().mockResolvedValue(undefined),
     requestSmbSync: jest.fn().mockResolvedValue(undefined),
+    getNameState: jest.fn().mockResolvedValue({ name_status: 'APPROVED', new_name_status: 'NONE' }),
+    setTwoStepPin: jest.fn().mockResolvedValue(undefined),
     createTemplate: jest.fn().mockResolvedValue(undefined),
     uploadTemplateSample: jest.fn().mockResolvedValue('HANDLE'),
   };
@@ -400,5 +406,194 @@ describe('WhatsappConnectionService: sincronización de un número con coexisten
     await expect(h.service.syncPhoneAppData('111111', 't', 7)).resolves.toBeUndefined();
     expect(h.graph.requestSmbSync).toHaveBeenCalledTimes(6);
     expect(h.wait).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('mapNameStatus', () => {
+  it.each([
+    ['APPROVED', 'NONE', 'approved'],
+    ['APPROVED', null, 'approved'],
+    ['APPROVED', 'APPROVED', 'approved'],
+    ['APPROVED', 'PENDING_REVIEW', 'pending'],
+    ['PENDING_REVIEW', 'NONE', 'pending'],
+    ['NONE', 'PENDING_REVIEW', 'pending'],
+    ['DECLINED', 'NONE', 'rejected'],
+    ['APPROVED', 'DECLINED', 'rejected'],
+    ['AVAILABLE_WITHOUT_REVIEW', 'NONE', 'unknown'],
+    ['AVAILABLE_WITHOUT_REVIEW', 'AVAILABLE_WITHOUT_REVIEW', 'unknown'],
+    ['APPROVED', 'AVAILABLE_WITHOUT_REVIEW', 'unknown'],
+    ['EXPIRED', 'NONE', 'unknown'],
+    [null, null, 'unknown'],
+    [undefined, undefined, 'unknown'],
+  ])('name_status %p / nuevo %p → %s', (name, next, expected) => {
+    expect(mapNameStatus(name, next)).toBe(expected);
+  });
+});
+
+describe('WhatsappConnectionService: estado del nombre del número', () => {
+  afterEach(() => clearSendFailures('111111'));
+
+  it('aprobado por Meta', async () => {
+    const h = setup({ row: connectedRow() });
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'approved' });
+    expect(h.graph.getNameState).toHaveBeenCalledWith('111111', 'tenant-token');
+  });
+
+  it('en revisión', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.getNameState.mockResolvedValue({
+      name_status: 'PENDING_REVIEW',
+      new_name_status: 'NONE',
+    });
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'pending' });
+  });
+
+  it('rechazado', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.getNameState.mockResolvedValue({ name_status: 'DECLINED', new_name_status: null });
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'rejected' });
+  });
+
+  it('«disponible sin revisión» con envíos rechazados se muestra como pendiente', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.getNameState.mockResolvedValue({
+      name_status: 'AVAILABLE_WITHOUT_REVIEW',
+      new_name_status: 'AVAILABLE_WITHOUT_REVIEW',
+    });
+    recordSendFailure('111111', 131037);
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'pending' });
+  });
+
+  it('«disponible sin revisión» sin rechazos no avisa nada', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.getNameState.mockResolvedValue({
+      name_status: 'AVAILABLE_WITHOUT_REVIEW',
+      new_name_status: null,
+    });
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'unknown' });
+  });
+
+  it('si Meta ya lo aprobó, un rechazo viejo no lo contradice y se borra', async () => {
+    const h = setup({ row: connectedRow() });
+    recordSendFailure('111111', 131037);
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'approved' });
+    h.graph.getNameState.mockResolvedValue({ name_status: 'NONE', new_name_status: null });
+    const again = setup({ row: connectedRow() });
+    again.graph.getNameState.mockResolvedValue({ name_status: 'NONE', new_name_status: null });
+    await expect(again.service.status(7)).resolves.toMatchObject({ name_status: 'unknown' });
+  });
+
+  it('si Meta no responde, usa los rechazos recientes y no rompe el estado', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.getNameState.mockRejectedValue(new WhatsappGraphError('caído', 502));
+    await expect(h.service.status(7)).resolves.toMatchObject({
+      connected: true,
+      name_status: 'unknown',
+    });
+    const blocked = setup({ row: connectedRow() });
+    blocked.graph.getNameState.mockRejectedValue(new WhatsappGraphError('caído', 502));
+    recordSendFailure('111111', 131037);
+    await expect(blocked.service.status(7)).resolves.toMatchObject({ name_status: 'pending' });
+  });
+
+  it('reutiliza la respuesta de Meta durante un minuto', async () => {
+    const h = setup({ row: connectedRow() });
+    await h.service.status(7);
+    await h.service.status(7);
+    await h.service.status(7);
+    expect(h.graph.getNameState).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['sin conexión', null],
+    [
+      'con coexistencia (conserva el nombre de su app)',
+      connectedRow({ whatsapp_coexistence: true }),
+    ],
+    ['con una configuración manual antigua', connectedRow({ whatsapp_connected_at: null })],
+  ])('%s: no consulta a Meta', async (_label, row) => {
+    const h = setup({ row });
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'unknown' });
+    expect(h.graph.getNameState).not.toHaveBeenCalled();
+  });
+
+  it('con el token ilegible no consulta a Meta', async () => {
+    const h = setup({ row: connectedRow(), config: { tokenSecret: 'y'.repeat(40) } });
+    await expect(h.service.status(7)).resolves.toMatchObject({ name_status: 'unknown' });
+    expect(h.graph.getNameState).not.toHaveBeenCalled();
+  });
+});
+
+describe('WhatsappConnectionService.handleNameDecision', () => {
+  afterEach(() => clearSendFailures('111111'));
+
+  it('al aprobarse fija un PIN nuevo y registra de nuevo el número con ese PIN', async () => {
+    const h = setup({ row: connectedRow() });
+    recordSendFailure('111111', 131037);
+    await h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' });
+    const pin = h.graph.setTwoStepPin.mock.calls[0][2] as string;
+    expect(pin).toMatch(/^\d{6}$/);
+    expect(h.graph.setTwoStepPin).toHaveBeenCalledWith('111111', 'tenant-token', pin);
+    expect(h.graph.registerPhone).toHaveBeenCalledWith('111111', 'tenant-token', pin);
+    expect(h.graph.setTwoStepPin.mock.invocationCallOrder[0]).toBeLessThan(
+      h.graph.registerPhone.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('al aprobarse el estado se vuelve a consultar a Meta', async () => {
+    const h = setup({ row: connectedRow() });
+    await h.service.status(7);
+    await h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' });
+    await h.service.status(7);
+    expect(h.graph.getNameState).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['REJECTED', 'OTHER'] as const)('con %s no registra nada', async (decision) => {
+    const h = setup({ row: connectedRow() });
+    await h.service.handleNameDecision({ wabaId: '222222', decision });
+    expect(h.graph.setTwoStepPin).not.toHaveBeenCalled();
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+  });
+
+  it('una cuenta que no es de ningún negocio se ignora', async () => {
+    const h = setup({ row: null });
+    await h.service.handleNameDecision({ wabaId: '999', decision: 'APPROVED' });
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+  });
+
+  it('un negocio desconectado no se toca', async () => {
+    const h = setup({ row: connectedRow({ whatsapp_connected_at: null }) });
+    await h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' });
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+  });
+
+  it('un número con coexistencia no se vuelve a registrar (sacaría al teléfono)', async () => {
+    const h = setup({ row: connectedRow({ whatsapp_coexistence: true }) });
+    await h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' });
+    expect(h.graph.setTwoStepPin).not.toHaveBeenCalled();
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+  });
+
+  it('con el token ilegible no intenta nada', async () => {
+    const h = setup({ row: connectedRow(), config: { tokenSecret: 'y'.repeat(40) } });
+    await h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' });
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+  });
+
+  it('si Meta falla, no lanza y no registra con un PIN a medias', async () => {
+    const h = setup({ row: connectedRow() });
+    h.graph.setTwoStepPin.mockRejectedValue(new WhatsappGraphError('PIN inválido', 400));
+    await expect(
+      h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' }),
+    ).resolves.toBeUndefined();
+    expect(h.graph.registerPhone).not.toHaveBeenCalled();
+  });
+
+  it('si la base de datos falla, tampoco lanza', async () => {
+    const h = setup({ row: connectedRow() });
+    h.findOne.mockRejectedValue(new Error('db caída'));
+    await expect(
+      h.service.handleNameDecision({ wabaId: '222222', decision: 'APPROVED' }),
+    ).resolves.toBeUndefined();
   });
 });

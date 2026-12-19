@@ -152,3 +152,39 @@ export function parseWhatsappEchoes(body: unknown, now: number = Date.now()): Wh
   }
   return out;
 }
+
+/** Resolución de Meta sobre el nombre de un número (campo `phone_number_name_update`). */
+export interface WhatsappNameDecision {
+  /** Cuenta de WhatsApp Business (id de la entrada del webhook). */
+  wabaId: string;
+  decision: 'APPROVED' | 'REJECTED' | 'OTHER';
+}
+
+export function parseWhatsappNameDecisions(body: unknown): WhatsappNameDecision[] {
+  const typed = body as
+    | { entry?: Array<{ id?: string; changes?: RawChange[] }> }
+    | null
+    | undefined;
+  if (!typed || !Array.isArray(typed.entry)) {
+    return [];
+  }
+  const out: WhatsappNameDecision[] = [];
+  for (const entry of typed.entry) {
+    const wabaId = typeof entry?.id === 'string' ? entry.id.trim() : '';
+    if (!wabaId || !Array.isArray(entry.changes)) {
+      continue;
+    }
+    for (const change of entry.changes) {
+      if (change?.field !== 'phone_number_name_update') {
+        continue;
+      }
+      const raw = (change.value as { decision?: unknown } | undefined)?.decision;
+      const decision = typeof raw === 'string' ? raw.toUpperCase() : '';
+      out.push({
+        wabaId,
+        decision: decision === 'APPROVED' || decision === 'REJECTED' ? decision : 'OTHER',
+      });
+    }
+  }
+  return out;
+}

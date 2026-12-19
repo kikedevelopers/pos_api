@@ -1,3 +1,4 @@
+import { clearSendFailures, isDisplayNameBlocked } from '../channels/whatsapp/whatsapp-send-health';
 import { WhatsappClient } from '../channels/whatsapp/whatsapp.client';
 
 const response = (ok: boolean, body: unknown): Response =>
@@ -63,5 +64,44 @@ describe('WhatsappClient — imágenes', () => {
     await new WhatsappClient().sendImage({ phoneNumberId: '1', to: '2', token: 't', mediaId: 'M' });
     const body = JSON.parse(String((fetchSpy.mock.calls[0][1] as RequestInit).body));
     expect(body.image).toEqual({ id: 'M' });
+  });
+});
+
+describe('WhatsappClient — nombre del número sin aprobar', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearSendFailures('555');
+  });
+  const send = (client: WhatsappClient) =>
+    client.sendText({ phoneNumberId: '555', to: '57300', text: 'hola', token: 'T' });
+
+  it('el rechazo 131037 queda registrado y el envío falla', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(response(false, { error: { code: 131037 } }));
+    await expect(send(new WhatsappClient())).resolves.toBe(false);
+    expect(isDisplayNameBlocked('555')).toBe(true);
+  });
+
+  it('otro error de Graph no se confunde con el del nombre', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(response(false, { error: { code: 131047 } }));
+    await expect(send(new WhatsappClient())).resolves.toBe(false);
+    expect(isDisplayNameBlocked('555')).toBe(false);
+  });
+
+  it('una respuesta de error que no es JSON tampoco rompe el envío', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new Error('html');
+      },
+    } as unknown as Response);
+    await expect(send(new WhatsappClient())).resolves.toBe(false);
+    expect(isDisplayNameBlocked('555')).toBe(false);
+  });
+
+  it('un envío exitoso no deja rastro', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(response(true, {}));
+    await expect(send(new WhatsappClient())).resolves.toBe(true);
+    expect(isDisplayNameBlocked('555')).toBe(false);
   });
 });

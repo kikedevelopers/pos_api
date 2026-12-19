@@ -34,7 +34,9 @@ import {
   ownerNoticeTemplate,
   ticketTemplate,
 } from './whatsapp-templates';
+import { clearSendFailures, isDisplayNameBlocked } from './whatsapp-send-health';
 import { resolveWhatsappToken, sealWhatsappToken } from './whatsapp-token';
+import type { WhatsappNameDecision } from './whatsapp-webhook.parser';
 
 /** Con menos de estos días para vencer, la app pide reconectar. */
 export const RECONNECT_WARNING_DAYS = 7;
@@ -44,6 +46,16 @@ const SMB_SYNC_TYPES: WhatsappSmbSyncType[] = ['smb_app_state_sync', 'history'];
 /** Intentos por sincronización cuando Meta falla de forma pasajera. */
 const SMB_SYNC_ATTEMPTS = 3;
 const SMB_SYNC_RETRY_MS = 5_000;
+/** Cuánto se reutiliza la respuesta de Meta sobre el nombre (la app sondea el estado). */
+const NAME_STATUS_TTL_MS = 60_000;
+
+/**
+ * Estado del nombre del número ante Meta. Mientras no esté aprobado, un número
+ * asignado por Meta no puede enviar mensajes.
+ * - `approved`: aprobado; `pending`: en revisión o enviando bloqueado por eso;
+ * - `rejected`: Meta lo rechazó; `unknown`: no aplica o no se pudo saber.
+ */
+export type WhatsappNameStatus = 'approved' | 'pending' | 'rejected' | 'unknown';
 
 export interface WhatsappConnectionStatus {
   /** El servidor tiene Meta configurado: se ofrece "Conectar WhatsApp". */
@@ -57,6 +69,7 @@ export interface WhatsappConnectionStatus {
   expires_at: string | null;
   /** El permiso de Meta venció o está por vencer. */
   needs_reconnect: boolean;
+  name_status: WhatsappNameStatus;
 }
 
 export interface CompleteConnectionInput {
@@ -81,6 +94,7 @@ export interface WhatsappCredentials {
 @Injectable()
 export class WhatsappConnectionService {
   private readonly logger = new Logger(WhatsappConnectionService.name);
+  private readonly nameCache = new Map<number, { at: number; value: WhatsappNameStatus }>();
 
   constructor(
     @InjectRepository(SalesBotConfigEntity)
@@ -103,7 +117,82 @@ export class WhatsappConnectionService {
   }
 
   async status(companyId: number): Promise<WhatsappConnectionStatus> {
-    return this.toStatus(await this.findEntity(companyId));
+    const entity = await this.findEntity(companyId);
+    return this.toStatus(entity, await this.nameStatusOf(companyId, entity));
+  }
+
+  /**
+   * Estado del nombre del número. Solo aplica a un número que opera por la
+   * plataforma (sin coexistencia). Nunca lanza: ante un fallo de Meta cae a la
+   * señal de envíos rechazados.
+   */
+  async nameStatusOf(
+    companyId: number,
+    entity: SalesBotConfigEntity | null,
+  ): Promise<WhatsappNameStatus> {
+    if (!entity || !isMetaConnected(entity) || entity.whatsapp_coexistence) {
+      return 'unknown';
+    }
+    const cached = this.nameCache.get(companyId);
+    if (cached && Date.now() - cached.at < NAME_STATUS_TTL_MS) {
+      return cached.value;
+    }
+    const phoneId = entity.whatsapp_phone_number_id as string;
+    let value: WhatsappNameStatus = 'unknown';
+    const token = resolveWhatsappToken(entity, this.config);
+    if (token) {
+      try {
+        const state = await this.createGraphClient().getNameState(phoneId, token);
+        value = mapNameStatus(state.name_status, state.new_name_status);
+      } catch (error) {
+        this.logger.warn({ err: error, companyId }, 'No se pudo leer el estado del nombre.');
+      }
+    }
+    if (value === 'approved') {
+      clearSendFailures(phoneId);
+    } else if (value !== 'rejected' && isDisplayNameBlocked(phoneId)) {
+      value = 'pending';
+    }
+    this.nameCache.set(companyId, { at: Date.now(), value });
+    return value;
+  }
+
+  /**
+   * Meta resolvió el nombre de un número. Si lo aprobó, el número se vuelve a
+   * registrar (lo exige Meta para poder enviar). Nunca lanza.
+   */
+  async handleNameDecision(decision: WhatsappNameDecision): Promise<void> {
+    try {
+      const entity = await this.repo.findOne({
+        where: { channel: SALES_BOT_CHANNELS.WHATSAPP, whatsapp_waba_id: decision.wabaId },
+      });
+      if (!entity || !isMetaConnected(entity)) {
+        return;
+      }
+      const companyId = Number(entity.company_id);
+      this.nameCache.delete(companyId);
+      if (decision.decision !== 'APPROVED') {
+        this.logger.warn({ companyId, decision: decision.decision }, 'Meta no aprobó el nombre.');
+        return;
+      }
+      const phoneId = entity.whatsapp_phone_number_id as string;
+      clearSendFailures(phoneId);
+      const token = resolveWhatsappToken(entity, this.config);
+      if (!token || entity.whatsapp_coexistence) {
+        return;
+      }
+      const graph = this.createGraphClient();
+      const pin = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      // El PIN de la conexión no se guardó: se fija uno nuevo y se registra con él.
+      await graph.setTwoStepPin(phoneId, token, pin);
+      await graph.registerPhone(phoneId, token, pin);
+      this.logger.log({ companyId }, 'Número registrado de nuevo tras aprobarse el nombre.');
+    } catch (error) {
+      this.logger.error(
+        { err: error },
+        'No se pudo completar el registro tras aprobarse el nombre.',
+      );
+    }
   }
 
   /** ¿El negocio opera por la conexión directa con Meta? */
@@ -247,6 +336,7 @@ export class WhatsappConnectionService {
     entity.whatsapp_connected_at = null;
     entity.whatsapp_token_expires_at = null;
     entity.whatsapp_coexistence = false;
+    this.nameCache.delete(companyId);
     return this.toStatus(await this.repo.save(entity));
   }
 
@@ -314,7 +404,10 @@ export class WhatsappConnectionService {
     });
   }
 
-  private toStatus(entity: SalesBotConfigEntity | null): WhatsappConnectionStatus {
+  private toStatus(
+    entity: SalesBotConfigEntity | null,
+    nameStatus: WhatsappNameStatus = 'unknown',
+  ): WhatsappConnectionStatus {
     const connected = isMetaConnected(entity);
     const expiresAt = connected ? (entity?.whatsapp_token_expires_at ?? null) : null;
     const unreadable = connected && !resolveWhatsappToken(entity, this.config);
@@ -329,6 +422,7 @@ export class WhatsappConnectionService {
       connected_at: connected ? (entity?.whatsapp_connected_at?.toISOString() ?? null) : null,
       expires_at: expiresAt?.toISOString() ?? null,
       needs_reconnect: unreadable || expiring,
+      name_status: connected ? nameStatus : 'unknown',
     };
   }
 
@@ -372,6 +466,25 @@ export class WhatsappConnectionService {
     }
   }
 }
+
+/** Traduce lo que informa Meta sobre el nombre a un estado simple. */
+export const mapNameStatus = (
+  nameStatus: string | null | undefined,
+  newNameStatus: string | null | undefined,
+): WhatsappNameStatus => {
+  const states = [nameStatus, newNameStatus];
+  if (states.includes('DECLINED')) {
+    return 'rejected';
+  }
+  if (states.includes('PENDING_REVIEW')) {
+    return 'pending';
+  }
+  const changing = newNameStatus && newNameStatus !== 'NONE' && newNameStatus !== 'APPROVED';
+  if (nameStatus === 'APPROVED' && !changing) {
+    return 'approved';
+  }
+  return 'unknown';
+};
 
 export const isMetaConnected = (entity: SalesBotConfigEntity | null | undefined): boolean =>
   Boolean(
