@@ -23,7 +23,7 @@ export interface CreateSubscriptionInput {
   startedAt: Date;
   /**
    * Duración (en días) de la ventana de vigencia del trial. Opcional: si se
-   * omite se usa `SUBSCRIPTION_TRIAL_DAYS` (10), que es el registro normal.
+   * omite se usa `SUBSCRIPTION_TRIAL_DAYS` (7), que es el registro normal.
    * El flujo de migración desde un POS offline pasa
    * `SUBSCRIPTION_MIGRATION_DAYS` (1).
    */

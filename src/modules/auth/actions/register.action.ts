@@ -174,7 +174,7 @@ export class RegisterAction {
       await seedSystemRolesForCompany(manager, companyId);
 
       // 6. Suscripción ÚNICA del owner — vive en el negocio principal y cubre
-      //    también sus futuras sucursales. Registro normal = 10 días; migración
+      //    también sus futuras sucursales. Registro normal = 7 días; migración
       //    desde POS offline = 1 día. Cuando vence se bloquea TODA la cuenta.
       await this.createSubscriptionAction.execute(manager, {
         companyId,

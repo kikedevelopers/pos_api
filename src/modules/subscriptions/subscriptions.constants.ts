@@ -4,7 +4,7 @@
  * `expires_at = started_at + SUBSCRIPTION_TRIAL_DAYS días`. No hay renovación
  * implementada todavía: cuando vence, la company queda bloqueada.
  */
-export const SUBSCRIPTION_TRIAL_DAYS = 10;
+export const SUBSCRIPTION_TRIAL_DAYS = 7;
 
 /**
  * Días de trial cuando la cuenta cloud se crea DESDE un POS offline
