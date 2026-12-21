@@ -16,10 +16,12 @@ import {
 } from '../internal/openai-translate';
 import {
   CALL_ID_KEY,
-  hasGoogleOnlyParts,
+  UNREADABLE_FILE_NOTE,
+  audioPartOf,
   parseToolArguments,
   stringifyToolResponse,
 } from '../internal/translate-common';
+import { ProviderRunner } from '../internal/provider-runner';
 
 const TOOL = {
   name: 'search_products',
@@ -54,14 +56,39 @@ const toolLoopBody = (overrides: Partial<GeminiRequestBody> = {}): GeminiRequest
 });
 
 describe('translate-common', () => {
-  it('hasGoogleOnlyParts detecta archivos y audio', () => {
-    expect(hasGoogleOnlyParts(toolLoopBody())).toBe(false);
+  it('audioPartOf encuentra la nota de voz y no confunde una foto', () => {
+    expect(audioPartOf(toolLoopBody())).toBeNull();
     const withFile = toolLoopBody();
-    withFile.contents[0].parts.unshift({ fileData: { mimeType: 'image/png', fileUri: 'x' } });
-    expect(hasGoogleOnlyParts(withFile)).toBe(true);
-    const withAudio = toolLoopBody();
-    withAudio.contents[0].parts.unshift({ inlineData: { mimeType: 'audio/ogg', data: 'AA' } });
-    expect(hasGoogleOnlyParts(withAudio)).toBe(true);
+    withFile.contents[0].parts.unshift({ inlineData: { mimeType: 'image/png', data: 'AA' } });
+    expect(audioPartOf(withFile)).toBeNull();
+    withFile.contents[0].parts.unshift({ inlineData: { mimeType: 'audio/ogg', data: 'BB' } });
+    expect(audioPartOf(withFile)).toEqual({ mimeType: 'audio/ogg', data: 'BB' });
+  });
+
+  it('archivos: foto y PDF viajan a OpenAI y a Claude; HEIC avisa que no se puede', () => {
+    const body = toolLoopBody();
+    body.contents[0].parts.unshift(
+      { inlineData: { mimeType: 'image/png', data: 'IMG' } },
+      { inlineData: { mimeType: 'application/pdf', data: 'PDF' } },
+      { inlineData: { mimeType: 'image/heic', data: 'HEIC' } },
+    );
+    const openai = toOpenAiRequest(body, 'gpt-5-mini').messages[1];
+    expect(openai.content).toEqual([
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,IMG' } },
+      {
+        type: 'file',
+        file: { filename: 'adjunto.pdf', file_data: 'data:application/pdf;base64,PDF' },
+      },
+      { type: 'text', text: UNREADABLE_FILE_NOTE },
+      { type: 'text', text: '¿Tienes arroz?' },
+    ]);
+    const claude = toAnthropicRequest(body, 'claude-opus-5-5').messages[0];
+    expect(claude.content).toEqual([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'IMG' } },
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'PDF' } },
+      { type: 'text', text: UNREADABLE_FILE_NOTE },
+      { type: 'text', text: '¿Tienes arroz?' },
+    ]);
   });
 
   it('parseToolArguments tolera JSON inválido y objetos', () => {
@@ -448,5 +475,39 @@ describe('Claude · fromAnthropicResponse', () => {
     expect(result.text).toBe('');
     expect(result.parts).toHaveLength(1);
     expect(result.functionCalls).toEqual([]);
+  });
+});
+
+describe('ProviderRunner · notas de voz', () => {
+  const body: GeminiRequestBody = {
+    contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/ogg', data: 'AAAA' } }] }],
+    generationConfig: { temperature: 0, topP: 1, maxOutputTokens: 10 },
+  };
+  const options = { onText: jest.fn(), timeoutMs: 1000 };
+
+  it('OpenAI las transcribe con la llave del negocio', async () => {
+    const create = jest.fn().mockResolvedValue({ text: 'quiero uva pasa' });
+    const openai = jest.fn().mockReturnValue({ audio: { transcriptions: { create } } });
+    const runner = new ProviderRunner({ openai, anthropic: jest.fn(), fetch });
+    const { result } = await runner.run(
+      { company_id: 7, provider: 'openai', api_key: 'sk-own', model: 'gpt-5-mini' },
+      body,
+      options,
+    );
+    expect(openai).toHaveBeenCalledWith('sk-own', 1000);
+    expect(result.text).toBe('quiero uva pasa');
+  });
+
+  it('Claude no escucha audios: error sin llamar ni culpar a la llave', async () => {
+    const anthropic = jest.fn();
+    const runner = new ProviderRunner({ openai: jest.fn(), anthropic, fetch });
+    const outcome = await runner.run(
+      { company_id: 7, provider: 'anthropic', api_key: 'sk-ant', model: 'claude-opus-5-5' },
+      body,
+      options,
+    );
+    expect(outcome.result.error).toMatch(/notas de voz/);
+    expect(outcome.failure).toBeUndefined();
+    expect(anthropic).not.toHaveBeenCalled();
   });
 });

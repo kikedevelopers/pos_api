@@ -18,6 +18,7 @@ import {
   AiProviderConnectionsService,
   type AiKeyVerificationView,
   type AiProviderConnectionView,
+  type AiProviderHealthView,
 } from './ai-provider-connections.service';
 import {
   SaveAiProviderConnectionDto,
@@ -40,6 +41,13 @@ export class AiProviderConnectionsController {
   @ApiResponse({ status: HttpStatus.OK })
   get(@CurrentCompany() companyId: number): Promise<AiProviderConnectionView> {
     return this.connections.get(companyId);
+  }
+
+  @Get('health')
+  @ApiOperation({ summary: 'Estado de la cuenta de IA: none, online, degraded o error.' })
+  @ApiResponse({ status: HttpStatus.OK })
+  health(@CurrentCompany() companyId: number): Promise<AiProviderHealthView> {
+    return this.connections.health(companyId);
   }
 
   @Put()

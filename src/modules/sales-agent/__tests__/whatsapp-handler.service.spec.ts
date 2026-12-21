@@ -83,6 +83,7 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
     .mockResolvedValue({ reply: 'Claro, ¿cuánto llevas?', orders: [] });
   const warmUp = jest.fn().mockResolvedValue(undefined);
   const agent = {
+    hasOwnAi: jest.fn().mockResolvedValue(true),
     isReady: jest.fn().mockReturnValue(true),
     isMuted: jest.fn().mockResolvedValue(false),
     transcribeAudio: jest.fn().mockResolvedValue('¿tienes uva pasa?'),
@@ -342,6 +343,16 @@ describe('WhatsappHandlerService · toma de control e historial (Agente → Chat
         externalMessageId: null,
       }),
     ]);
+  });
+
+  it('sin cuenta de IA propia: registra el mensaje y no responde', async () => {
+    const h = makeHandler(tenant());
+    (h.agent.hasOwnAi as jest.Mock).mockResolvedValue(false);
+    await h.run([message()]);
+    expect(h.record).toHaveBeenCalledTimes(1);
+    expect(h.handleMessage).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+    expect(h.downloadMedia).not.toHaveBeenCalled();
   });
 
   it('con el chat en manos de una persona NO responde, pero guarda el mensaje en la memoria', async () => {

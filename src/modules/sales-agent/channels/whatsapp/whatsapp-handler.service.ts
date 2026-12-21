@@ -216,7 +216,10 @@ export class WhatsappHandlerService {
 
     const sessionKey = SellerSessionStore.key(companyId, CHANNEL, message.from);
     const today = todayUtcDate();
-    const paused = await this.takeovers.isPaused(companyId, CHANNEL, message.from);
+    // Callado en este chat: lo tomó una persona, o el negocio no tiene IA propia.
+    const paused =
+      (await this.takeovers.isPaused(companyId, CHANNEL, message.from)) ||
+      !(await this.agent.hasOwnAi(companyId));
     let text = message.text;
     // En silencio o con una persona al mando no se gasta en transcribir.
     if (message.audio && !paused && !(await this.agent.isMuted(sessionKey))) {

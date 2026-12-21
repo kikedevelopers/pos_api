@@ -56,7 +56,10 @@ export const FOLLOW_UP_TEMPERATURE = 1;
 export const FOLLOW_UP_CONTEXT_WINDOW_DAYS = 7;
 
 /** Por qué no se puede hacer seguimiento (la UI lo explica). */
-export type FollowUpUnavailableReason = 'agent_not_ready' | 'whatsapp_disabled';
+export type FollowUpUnavailableReason =
+  | 'agent_not_ready'
+  | 'ai_not_connected'
+  | 'whatsapp_disabled';
 
 export interface FollowUpAvailability {
   enabled: boolean;
@@ -172,6 +175,9 @@ export class FollowUpService {
     if (!(await this.gemini.isEnabledFor(companyId))) {
       return { enabled: false, reason: 'agent_not_ready' };
     }
+    if (!(await this.gemini.hasOwnAccount(companyId))) {
+      return { enabled: false, reason: 'ai_not_connected' };
+    }
     const whatsapp = await this.botConfig.getEntity(companyId, SALES_BOT_CHANNELS.WHATSAPP);
     if (!whatsapp?.enabled) {
       return { enabled: false, reason: 'whatsapp_disabled' };
@@ -188,6 +194,12 @@ export class FollowUpService {
       throw new BadRequestException({
         code: 'AGENT_NOT_READY',
         message: 'El agente no está disponible en este momento.',
+      });
+    }
+    if (!(await this.gemini.hasOwnAccount(companyId))) {
+      throw new BadRequestException({
+        code: 'AI_NOT_CONNECTED',
+        message: 'Conecta tu cuenta de IA en Configuraciones → Inteligencia artificial.',
       });
     }
 
@@ -256,6 +268,7 @@ export class FollowUpService {
           model,
           onText: () => undefined,
           company_id: companyId,
+          own_account_only: true,
         });
         usage = addUsage(usage, result.usage);
         rounds += 1;
@@ -345,9 +358,7 @@ export class FollowUpService {
     });
     const wanted = normalizeFollowUpMessage(text);
     return recent.some(
-      (row) =>
-        row.message === wanted &&
-        Date.now() - row.created_at.getTime() < 86_400_000,
+      (row) => row.message === wanted && Date.now() - row.created_at.getTime() < 86_400_000,
     );
   }
 

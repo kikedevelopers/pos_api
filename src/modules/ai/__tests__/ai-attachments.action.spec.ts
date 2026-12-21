@@ -1,18 +1,15 @@
-import { HttpException, HttpStatus } from '@nestjs/common';
+import { HttpStatus } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
 import { AiAttachmentsAction, attachmentExpiry } from '../actions/ai-attachments.action';
 import { AiChatRequestDto } from '../dto/ai-chat.dto';
 import { MAX_ATTACHMENT_BYTES } from '../internal/attachments';
-import { GeminiFileUploadError } from '../internal/gemini-files';
 
 const PDF = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(64)]);
 const ID = '11111111-1111-4111-8111-111111111111';
 
-const build = (
-  opts: { upload?: jest.Mock } = {},
-): { action: AiAttachmentsAction; query: jest.Mock; upload: jest.Mock } => {
+const build = (): { action: AiAttachmentsAction; query: jest.Mock } => {
   const query = jest.fn((sql: string, _params?: unknown[]) => {
     if (/INSERT INTO ai_attachments/.test(sql)) {
       return Promise.resolve([{ id: ID, expires_at: new Date('2026-10-29T08:00:00Z') }]);
@@ -23,51 +20,36 @@ const build = (
           id: ID.toUpperCase(),
           file_name: 'f.pdf',
           mime_type: 'application/pdf',
-          gemini_file_uri: 'u',
+          size_bytes: 3,
+          content_base64: 'UERG',
         },
       ]);
     }
     return Promise.resolve([]);
   });
-  const upload =
-    opts.upload ??
-    jest.fn().mockResolvedValue({
-      name: 'files/x',
-      uri: 'https://g/files/x',
-      mimeType: 'application/pdf',
-      state: 'ACTIVE',
-      expirationTime: '2026-10-29T10:00:00Z',
-    });
-  const action = new AiAttachmentsAction({ query } as never, { upload } as never);
-  return { action, query, upload };
+  return { action: new AiAttachmentsAction({ query } as never), query };
 };
 
 describe('AiAttachmentsAction.upload', () => {
-  it('detecta el tipo por los bytes, sube a Google y guarda solo metadatos del dueño', async () => {
-    const { action, query, upload } = build();
+  it('detecta el tipo por los bytes y guarda el contenido con su dueño', async () => {
+    const { action, query } = build();
     const view = await action.upload({
       company_id: 7,
       user_id: 3,
       file: { originalname: 'C:\\x\\Factura.pdf', buffer: PDF },
     });
 
-    expect(upload).toHaveBeenCalledWith({
-      buffer: PDF,
-      mime_type: 'application/pdf',
-      display_name: 'Factura.pdf',
-    });
     const [sql, params] = (query.mock.calls as Array<[string, unknown[]]>).find(([s]) =>
       /INSERT/.test(s),
     ) as [string, unknown[]];
-    expect(sql).toMatch(/INSERT INTO ai_attachments/);
-    expect(params.slice(0, 7)).toEqual([
+    expect(sql).toMatch(/content_base64/);
+    expect(params.slice(0, 6)).toEqual([
       '7',
       '3',
       'Factura.pdf',
       'application/pdf',
       PDF.length,
-      'files/x',
-      'https://g/files/x',
+      PDF.toString('base64'),
     ]);
     expect(view).toEqual({
       id: ID,
@@ -76,8 +58,8 @@ describe('AiAttachmentsAction.upload', () => {
       size_bytes: PDF.length,
       expires_at: '2026-10-29T08:00:00.000Z',
     });
-    // Nunca se le devuelve al cliente la URI de Google.
-    expect(JSON.stringify(view)).not.toContain('files/x');
+    // El contenido no vuelve al cliente.
+    expect(JSON.stringify(view)).not.toContain(PDF.toString('base64'));
   });
 
   it('purga los adjuntos vencidos de la company', async () => {
@@ -89,7 +71,7 @@ describe('AiAttachmentsAction.upload', () => {
   });
 
   it('sin archivo → 400', async () => {
-    const { action, upload } = build();
+    const { action, query } = build();
     await expect(
       action.upload({ company_id: 7, user_id: 3, file: undefined }),
     ).rejects.toMatchObject({
@@ -98,41 +80,26 @@ describe('AiAttachmentsAction.upload', () => {
     await expect(
       action.upload({ company_id: 7, user_id: 3, file: { buffer: Buffer.alloc(0) } }),
     ).rejects.toMatchObject({ status: HttpStatus.BAD_REQUEST });
-    expect(upload).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 
-  it('más grande que el límite → 413, sin subir', async () => {
-    const { action, upload } = build();
+  it('más grande que el límite → 413, sin guardar', async () => {
+    const { action, query } = build();
     const big = Buffer.concat([PDF, Buffer.alloc(MAX_ATTACHMENT_BYTES)]);
     await expect(
       action.upload({ company_id: 7, user_id: 3, file: { buffer: big } }),
     ).rejects.toMatchObject({
       status: HttpStatus.PAYLOAD_TOO_LARGE,
     });
-    expect(upload).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
   });
 
-  it('un .pdf que no es PDF (HTML disfrazado) → 422, sin subir', async () => {
-    const { action, upload } = build();
+  it('un .pdf que no es PDF (HTML disfrazado) → 422, sin guardar', async () => {
+    const { action, query } = build();
     const fake = Buffer.from('<html><script>alert(1)</script></html>');
     await expect(
       action.upload({ company_id: 7, user_id: 3, file: { originalname: 'f.pdf', buffer: fake } }),
     ).rejects.toMatchObject({ status: HttpStatus.UNPROCESSABLE_ENTITY });
-    expect(upload).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [422, HttpStatus.UNPROCESSABLE_ENTITY],
-    [503, HttpStatus.SERVICE_UNAVAILABLE],
-  ] as const)('traduce el fallo de Google %s a HTTP', async (status, http) => {
-    const { action, query } = build({
-      upload: jest.fn().mockRejectedValue(new GeminiFileUploadError('msg', status)),
-    });
-    const error = await action
-      .upload({ company_id: 7, user_id: 3, file: { buffer: PDF } })
-      .catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(HttpException);
-    expect((error as HttpException).getStatus()).toBe(http);
     expect(query).not.toHaveBeenCalled();
   });
 });
@@ -146,7 +113,7 @@ describe('AiAttachmentsAction.resolve', () => {
     expect(sql).toMatch(/user_id = \$2/);
     expect(sql).toMatch(/expires_at > now\(\)/);
     expect(params).toEqual(['7', '3', [ID]]);
-    expect(result.get(ID)?.gemini_file_uri).toBe('u');
+    expect(result.get(ID)?.content_base64).toBe('UERG');
   });
 
   it('sin ids válidos no consulta la BD', async () => {
@@ -157,23 +124,10 @@ describe('AiAttachmentsAction.resolve', () => {
 });
 
 describe('attachmentExpiry', () => {
-  const now = new Date('2026-10-27T10:00:00Z');
-
-  it('47 horas cuando Google conserva el archivo más tiempo', () => {
-    expect(attachmentExpiry(now, '2026-10-29T10:00:00Z').toISOString()).toBe(
+  it('47 horas desde que se adjuntó', () => {
+    expect(attachmentExpiry(new Date('2026-10-27T10:00:00Z')).toISOString()).toBe(
       '2026-10-29T09:00:00.000Z',
     );
-  });
-
-  it('una hora antes de que Google lo borre si eso es antes', () => {
-    expect(attachmentExpiry(now, '2026-10-28T10:00:00Z').toISOString()).toBe(
-      '2026-10-28T09:00:00.000Z',
-    );
-  });
-
-  it('sin fecha de Google (o inválida) → 47 horas', () => {
-    expect(attachmentExpiry(now).toISOString()).toBe('2026-10-29T09:00:00.000Z');
-    expect(attachmentExpiry(now, 'mañana').toISOString()).toBe('2026-10-29T09:00:00.000Z');
   });
 });
 

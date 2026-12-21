@@ -1,11 +1,12 @@
 import Anthropic from '@anthropic-ai/sdk';
-import OpenAI from 'openai';
+import OpenAI, { toFile } from 'openai';
 
 import type { GeminiRoundResult } from '@/modules/ai/internal/gemini-client';
 import type { GeminiRequestBody } from '@/modules/ai/internal/gemini.types';
 
 import { AI_PROVIDER_CATALOG, type AiProvider } from './ai-provider-catalog';
 import { fromAnthropicResponse, toAnthropicRequest } from './anthropic-translate';
+import { audioPartOf } from './translate-common';
 import { fromOpenAiResponse, toOpenAiRequest } from './openai-translate';
 import { describeProviderFailure, type ProviderFailure } from './provider-errors';
 
@@ -36,7 +37,7 @@ export interface KeyVerification {
 
 /** Fábrica de clientes de los SDK: se reemplaza en los tests. */
 export interface ProviderSdkFactory {
-  openai(apiKey: string, timeoutMs: number): Pick<OpenAI, 'chat' | 'models'>;
+  openai(apiKey: string, timeoutMs: number): Pick<OpenAI, 'audio' | 'chat' | 'models'>;
   anthropic(apiKey: string, timeoutMs: number): Pick<Anthropic, 'beta' | 'models'>;
   fetch: typeof fetch;
 }
@@ -48,6 +49,7 @@ export const defaultSdkFactory: ProviderSdkFactory = {
 };
 
 const VERIFY_TIMEOUT_MS = 15_000;
+const OPENAI_TRANSCRIBE_MODEL = 'gpt-4o-mini-transcribe';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
 /**
@@ -67,9 +69,26 @@ export class ProviderRunner {
     if (signal?.aborted) {
       return { result: empty };
     }
+    const audio = audioPartOf(body);
+    if (audio && credentials.provider !== 'openai') {
+      // Claude no escucha audios: el agente le pide al cliente que escriba.
+      return { result: { ...empty, error: 'La IA conectada no puede escuchar notas de voz.' } };
+    }
     try {
       let result: GeminiRoundResult;
-      if (credentials.provider === 'openai') {
+      if (audio) {
+        const client = this.sdk.openai(credentials.api_key, timeoutMs);
+        const file = await toFile(
+          Buffer.from(audio.data, 'base64'),
+          `nota.${audio.mimeType.split('/')[1] || 'ogg'}`,
+          { type: audio.mimeType },
+        );
+        const transcription = await client.audio.transcriptions.create(
+          { file, model: OPENAI_TRANSCRIBE_MODEL },
+          { signal },
+        );
+        result = { ...empty, text: transcription.text };
+      } else if (credentials.provider === 'openai') {
         const client = this.sdk.openai(credentials.api_key, timeoutMs);
         const completion = await client.chat.completions.create(
           toOpenAiRequest(body, credentials.model),

@@ -190,6 +190,9 @@ describe('Place · créditos diarios y consumo (e2e pos_db)', () => {
         total_tokens: 4780,
         questions: 2,
         greetings: 1,
+        agent_messages: 0,
+        agent_audios: 0,
+        catalog_suggestions: 0,
       });
       expect(tenant.credits).toEqual({ daily_limit: 7, used_today: 1, remaining: 6 });
       expect(tenant.daily.map((d) => [d.day, d.total_tokens])).toEqual([[today, 4780]]);

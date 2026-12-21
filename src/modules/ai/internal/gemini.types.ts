@@ -35,8 +35,16 @@ export interface GeminiFileData {
   fileUri: string;
 }
 
+/** Archivo que viaja con la petición (foto, PDF o nota de voz). */
+export interface GeminiInlineData {
+  mimeType: string;
+  /** Contenido en base64. */
+  data: string;
+}
+
 export interface GeminiPart {
   text?: string;
+  inlineData?: GeminiInlineData;
   fileData?: GeminiFileData;
   functionCall?: GeminiFunctionCall;
   functionResponse?: GeminiFunctionResponse;

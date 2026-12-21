@@ -34,6 +34,7 @@ const order: ClosedOrder = {
 interface Harness {
   isConnected: jest.Mock;
   isMuted: jest.Mock;
+  hasOwnAi: jest.Mock;
   relay: WhatsappWebRelayService;
   accessEnabled: jest.Mock;
   assertEnabled: jest.Mock;
@@ -67,6 +68,7 @@ const makeRelay = (config: Partial<SalesBotConfigEntity> | null): Harness => {
   const transcribeAudio = jest.fn().mockResolvedValue('¿tienes uva pasa?');
   const isMuted = jest.fn().mockResolvedValue(false);
   const warmUp = jest.fn().mockResolvedValue(undefined);
+  const hasOwnAi = jest.fn().mockResolvedValue(true);
   const agent = {
     isReady,
     warmUp,
@@ -74,6 +76,7 @@ const makeRelay = (config: Partial<SalesBotConfigEntity> | null): Harness => {
     greeting,
     transcribeAudio,
     isMuted,
+    hasOwnAi,
   } as unknown as SalesAgentService;
 
   const reset = jest.fn();
@@ -145,6 +148,7 @@ const makeRelay = (config: Partial<SalesBotConfigEntity> | null): Harness => {
     attachPendingContext,
     relay,
     isMuted,
+    hasOwnAi,
     accessEnabled,
     assertEnabled,
     transcribeAudio,
@@ -342,6 +346,17 @@ describe('WhatsappWebRelayService — toma de control humana', () => {
     const result = await h.relay.takeover(7, '  573001112233@s.whatsapp.net ');
     expect(h.pause).toHaveBeenCalledWith(7, 'whatsapp', '573001112233@s.whatsapp.net');
     expect(result.paused_until).toBe('2026-10-31T05:00:00.000Z');
+  });
+
+  it('sin cuenta de IA propia no responde ni llama a la IA', async () => {
+    const h = makeRelay(enabled());
+    h.hasOwnAi.mockResolvedValue(false);
+    await expect(h.relay.reply(7, incoming())).resolves.toEqual({
+      reply: null,
+      notifications: [],
+    });
+    expect(h.handleMessage).not.toHaveBeenCalled();
+    expect(h.record).toHaveBeenCalled();
   });
 
   it('si un humano tomó el chat, el agente no responde ni llama a la IA', async () => {
@@ -895,9 +910,9 @@ describe('WhatsappWebRelayService · negocio ya conectado directo con Meta', () 
   it('un mensaje propio visto por la sesión QR vieja no pausa al agente', async () => {
     const h = makeRelay({ enabled: true } as Partial<SalesBotConfigEntity>);
     h.isConnected.mockResolvedValue(true);
-    await expect(h.relay.takeover(7, '573001112233@s.whatsapp.net', { text: 'x' })).resolves.toEqual(
-      { paused_until: null },
-    );
+    await expect(
+      h.relay.takeover(7, '573001112233@s.whatsapp.net', { text: 'x' }),
+    ).resolves.toEqual({ paused_until: null });
     expect(h.pause).not.toHaveBeenCalled();
     expect(h.record).not.toHaveBeenCalled();
   });

@@ -265,7 +265,11 @@ export class WhatsappWebRelayService {
 
     // Una persona tiene este chat: el agente no responde, pero los mensajes
     // quedan en el historial y en su memoria (para retomar con contexto).
-    if (await this.takeovers.isPaused(companyId, CHANNEL, chatId)) {
+    // Sin IA propia el negocio tampoco responde: el mensaje solo se registra.
+    if (
+      (await this.takeovers.isPaused(companyId, CHANNEL, chatId)) ||
+      !(await this.agent.hasOwnAi(companyId))
+    ) {
       for (const message of incoming) {
         const typed = message.text?.trim() ?? '';
         await log(

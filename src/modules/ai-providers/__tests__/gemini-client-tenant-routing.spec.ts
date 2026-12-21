@@ -1,6 +1,6 @@
 import type { ConfigService } from '@nestjs/config';
 
-import { GeminiClient } from '@/modules/ai/internal/gemini-client';
+import { GeminiClient, OWN_AI_REQUIRED_ERROR } from '@/modules/ai/internal/gemini-client';
 import type { GeminiRequestBody } from '@/modules/ai/internal/gemini.types';
 
 import type { AiProviderConnectionsService } from '../ai-provider-connections.service';
@@ -206,29 +206,42 @@ describe('GeminiClient · con cuenta propia', () => {
     expect(connections.reportSuccess).not.toHaveBeenCalled();
   });
 
-  it('archivos y audio SIEMPRE van por la IA de PlacePOS (Files API de Google)', async () => {
-    const { client, connections, runner } = build({
-      tenant: { company_id: 7, provider: 'openai', api_key: 'sk', model: 'gpt-5-mini' },
+  const AUDIO: GeminiRequestBody = {
+    ...BODY,
+    contents: [
+      {
+        role: 'user',
+        parts: [{ inlineData: { mimeType: 'audio/ogg', data: 'AA' } }, { text: 'transcribe' }],
+      },
+    ],
+  };
+
+  it('archivos y audio van con la llave del negocio, nunca con la de PlacePOS', async () => {
+    const { client } = build({
+      tenant: { company_id: 7, provider: 'gemini', api_key: 'OWN-KEY', model: 'm' },
     });
     fetchSpy.mockResolvedValue(sseResponse('transcrito'));
-    const audio: GeminiRequestBody = {
-      ...BODY,
-      contents: [
-        {
-          role: 'user',
-          parts: [{ inlineData: { mimeType: 'audio/ogg', data: 'AA' } }, { text: 'transcribe' }],
-        },
-      ],
-    };
-    const result = await client.streamRound(audio, {
+    const result = await client.streamRound(AUDIO, {
       model: 'm',
       onText: jest.fn(),
       company_id: 7,
+      own_account_only: true,
     });
-    expect(connections.resolve).not.toHaveBeenCalled();
-    expect(runner.run).not.toHaveBeenCalled();
-    expect(String(fetchSpy.mock.calls[0][0])).toContain('key=PLATFORM-KEY');
+    expect(String(fetchSpy.mock.calls[0][0])).toContain('key=OWN-KEY');
     expect(result.text).toBe('transcrito');
+  });
+
+  it('own_account_only sin cuenta propia: error, sin llamar a ninguna IA', async () => {
+    const { client, runner } = build({ tenant: null });
+    const result = await client.streamRound(BODY, {
+      model: 'm',
+      onText: jest.fn(),
+      company_id: 7,
+      own_account_only: true,
+    });
+    expect(result.error).toBe(OWN_AI_REQUIRED_ERROR);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(runner.run).not.toHaveBeenCalled();
   });
 
   it('isEnabledFor: sin llave de PlacePOS, la cuenta propia habilita la IA', async () => {
