@@ -6,6 +6,8 @@ import {
   normalizeNameSql,
   resolveCategoryIdByName,
 } from '@/modules/categories/internal/category-lookups';
+import { normalizeExternalImageUrl } from '@/modules/product-images/internal/external-image-url';
+import { ProductImagesService } from '@/modules/product-images/product-images.service';
 import { PG_UNIQUE_VIOLATION } from '@/modules/categories/internal/constraint-errors';
 import {
   propagateComponentCostToCombos,
@@ -67,10 +69,17 @@ import type { ProductCreator } from './create-product.action';
  * con mensaje claro vía `translateProductConstraintError`.
  *
  * Multi-tenant: TODA query filtra por `company_id`.
+ *
+ * Imagen (columna "URL imagen"): ausente → no se toca; vacía → se quita la que
+ * tenga; con enlace → se guarda el enlace. El archivo del bucket que quede sin
+ * dueño se borra DESPUÉS de confirmar la transacción del item.
  */
 @Injectable()
 export class BulkProcessProductsAction {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly productImagesService: ProductImagesService,
+  ) {}
 
   async execute(
     items: BulkItemDto[],
@@ -103,6 +112,11 @@ export class BulkProcessProductsAction {
     for (const item of ordered) {
       try {
         const outcome = await this.processOne(item, companyId, actor);
+        // Solo con la fila ya confirmada: si hubiera rollback, el archivo tendría
+        // que seguir ahí. `removeImages` ignora los enlaces externos.
+        if (outcome.kind === 'updated' && outcome.released_image) {
+          await this.productImagesService.removeImages([outcome.released_image], companyId);
+        }
         if (outcome.kind === 'created') {
           stats.created += 1;
         } else if (outcome.kind === 'updated') {
@@ -134,6 +148,17 @@ export class BulkProcessProductsAction {
         return { kind: 'conflict', reason: 'Nombre vacío.' };
       }
 
+      // undefined = no tocar; null = quitar; string = enlace ya normalizado.
+      // Se valida ANTES de escribir: un enlace mal escrito jamás borra la foto.
+      let image: string | null | undefined;
+      if (item.image_url !== undefined && item.image_url !== null) {
+        const raw = item.image_url.trim();
+        image = raw ? normalizeExternalImageUrl(raw) : null;
+        if (raw && !image) {
+          return { kind: 'conflict', reason: 'El enlace de la imagen no es válido.' };
+        }
+      }
+
       const sku = item.sku_code?.trim() || null;
       const bar = item.bar_code?.trim() || null;
 
@@ -148,7 +173,7 @@ export class BulkProcessProductsAction {
         item.cost != null && Number.isFinite(item.cost) ? item.cost : existing ? existing.cost : 0;
       const validPrices = buildBulkPrices(item.prices, cost);
 
-      const ctx: ItemContext = { trimmedName, cost, sku, bar, validPrices };
+      const ctx: ItemContext = { trimmedName, cost, sku, bar, validPrices, image };
 
       // La importación masiva NO sabe expresar una receta: un COMBO se queda
       // fuera del lote (se reporta como conflicto) en vez de ser degradado a
@@ -226,6 +251,7 @@ export class BulkProcessProductsAction {
           // El Excel no lleva receta: la importación solo crea productos
           // simples y presentaciones, nunca combos.
           product_type: ProductType.SIMPLE,
+          image: ctx.image ?? null,
           show_in_pos: item.show_in_pos === undefined ? true : item.show_in_pos,
           is_purchasable: item.is_purchasable === undefined ? false : item.is_purchasable,
           is_archived: false,
@@ -342,9 +368,16 @@ export class BulkProcessProductsAction {
         }))
       : ctx.validPrices;
 
+    // Imagen: una presentación vinculada a la del base no tiene foto propia, así
+    // que una celda vacía la deja como está; un enlace propio la desvincula.
+    const resolvedImage = ctx.image === undefined ? existing.image : ctx.image;
+    const unlinksParentImage = !!ctx.image && existing.use_parent_image;
+    const imageChanged = resolvedImage !== existing.image || unlinksParentImage;
+
     // ----- Detección de no-op (skipped) ANTES de cualquier escritura. -----
     const existingSalePrices = await loadSalePrices(manager, companyId, existing.id);
     const isNoOp =
+      !imageChanged &&
       existing.name === ctx.trimmedName &&
       existing.description === resolvedDescription &&
       existing.sku_code === resolvedSku &&
@@ -389,6 +422,8 @@ export class BulkProcessProductsAction {
           // quedó seteado arriba, el descuento caería sobre el PADRE (bug). Para
           // base/preserve el stock se ajusta auditado más abajo.
           ...(isPresentation ? { stock: 0 } : {}),
+          ...(imageChanged ? { image: resolvedImage, image_purge_at: null } : {}),
+          ...(unlinksParentImage ? { use_parent_image: false } : {}),
           updated_by: actor.fullName,
           updated_by_id: String(actor.id),
         },
@@ -463,7 +498,10 @@ export class BulkProcessProductsAction {
       });
     }
 
-    return { kind: 'updated' };
+    return {
+      kind: 'updated',
+      released_image: resolvedImage !== existing.image ? existing.image : null,
+    };
   }
 }
 
@@ -476,6 +514,7 @@ interface ItemContext {
   sku: string | null;
   bar: string | null;
   validPrices: BulkValidPrice[];
+  image: string | null | undefined;
 }
 
 interface BulkValidPrice {
@@ -498,11 +537,13 @@ interface ExistingProduct {
   is_purchasable: boolean;
   stock: number;
   cost: number;
+  image: string | null;
+  use_parent_image: boolean;
 }
 
 type BulkOutcome =
   | { kind: 'created' }
-  | { kind: 'updated' }
+  | { kind: 'updated'; released_image: string | null }
   | { kind: 'skipped' }
   | { kind: 'conflict'; reason: string };
 
@@ -582,6 +623,8 @@ const EXISTING_PRODUCT_COLUMNS = [
   'p.is_purchasable',
   'p.stock',
   'p.cost',
+  'p.image',
+  'p.use_parent_image',
 ];
 
 function mapExistingRow(row: Product): ExistingProduct {
@@ -599,6 +642,8 @@ function mapExistingRow(row: Product): ExistingProduct {
     is_purchasable: row.is_purchasable,
     stock: Number(row.stock),
     cost: Number(row.cost),
+    image: row.image ?? null,
+    use_parent_image: row.use_parent_image === true,
   };
 }
 

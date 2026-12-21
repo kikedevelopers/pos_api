@@ -15,6 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+import { MAX_EXTERNAL_IMAGE_URL_LENGTH } from '@/modules/product-images/internal/external-image-url';
 import { ProductType } from '@/modules/products/entities/product.entity';
 
 /**
@@ -228,6 +229,19 @@ export class BulkItemDto {
   @ValidateNested()
   @Type(() => BulkPackagingDto)
   packaging?: BulkPackagingDto;
+
+  @ApiPropertyOptional({
+    example: 'https://example.com/foto.jpg',
+    maxLength: MAX_EXTERNAL_IMAGE_URL_LENGTH,
+    description:
+      'Columna "URL imagen". undefined = columna ausente (no tocar la imagen). ' +
+      '"" = celda vacía: se quita la imagen del producto (subida o enlace). ' +
+      'Con valor = se usa ese enlace y se borra la imagen subida anterior.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_EXTERNAL_IMAGE_URL_LENGTH)
+  image_url?: string;
 }
 
 /**

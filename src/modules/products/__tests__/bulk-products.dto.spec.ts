@@ -274,3 +274,26 @@ describe('BulkProductsDto / BulkItemDto validation', () => {
     expect(flattenConstraintKeys(errors)).toContain('maxLength');
   });
 });
+
+describe('BulkProductsDto — image_url (columna "URL imagen")', () => {
+  const check = (image_url: unknown) =>
+    validate(
+      plainToInstance(BulkProductsDto, {
+        items: [{ name: 'X', image_url, prices: [{ sale_price: 1 }] }],
+      }),
+      VALIDATE_OPTS,
+    );
+
+  it.each([undefined, '', 'https://example.com/a.jpg'])('acepta %p', async (value) => {
+    expect(await check(value)).toHaveLength(0);
+  });
+
+  it('rechaza un valor que no es texto', async () => {
+    expect(flattenConstraintKeys(await check(5))).toContain('isString');
+  });
+
+  it('rechaza un enlace de más de 2048 caracteres', async () => {
+    const errors = await check(`https://example.com/${'a'.repeat(2048)}`);
+    expect(flattenConstraintKeys(errors)).toContain('maxLength');
+  });
+});
