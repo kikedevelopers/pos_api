@@ -12,6 +12,8 @@ import {
 
 import { Company } from '@/modules/companies/entities/company.entity';
 
+import { telegramTokenTransformer } from '../internal/telegram-token';
+
 /**
  * Canal por el que el vendedor Place atiende a los clientes del negocio.
  * Hoy solo `telegram` está activo; `whatsapp` queda reservado para la siguiente
@@ -100,8 +102,8 @@ export class SalesBotConfigEntity {
   })
   personality!: SalesBotPersonality;
 
-  /** Token del bot de @BotFather. SECRETO: nunca sale del servidor. */
-  @Column({ type: 'text', nullable: true })
+  /** Token del bot de @BotFather. SECRETO: cifrado en la BD y nunca sale del servidor. */
+  @Column({ type: 'text', nullable: true, transformer: telegramTokenTransformer })
   telegram_token!: string | null;
 
   /** @username del bot (getMe). Público, sí se muestra en la UI. */

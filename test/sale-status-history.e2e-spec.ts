@@ -137,6 +137,19 @@ describe('Historial de estados de venta (e2e, pos_db)', () => {
       'VOIDED',
       // Préstamo de mercancía a tercero (ticket_type LOAN).
       'LOANED',
+      'ELECTRONIC_INVOICED',
+      'CREDIT_NOTE',
+      'DEBIT_NOTE',
+      'ELECTRONIC_CREDIT_NOTE',
+      'ELECTRONIC_DEBIT_NOTE',
+      'PAYMENT_REVERSED',
+      'CUSTOMER_CHANGED',
+      'ASSIGNED',
+      'UNASSIGNED',
+      'ORDER_EDITED',
+      'TICKET_NOTE_UPDATED',
+      'ELECTRONIC_REJECTED',
+      'ELECTRONIC_UNRESOLVED',
     ]);
   });
 

@@ -15,6 +15,7 @@ import { SalesModule } from '@/modules/sales/sales.module';
 import { TreasuryModule } from '@/modules/treasury/treasury.module';
 import { WalletsModule } from '@/modules/wallets/wallets.module';
 
+import { AiAttachmentsScheduler } from './ai-attachments.scheduler';
 import { AiAttachmentsAction } from './actions/ai-attachments.action';
 import { AiCreditsAction } from './actions/ai-credits.action';
 import { GenerateAiGreetingAction } from './actions/generate-ai-greeting.action';
@@ -72,6 +73,7 @@ import { GeminiClient } from './internal/gemini-client';
   ],
   controllers: [AiController],
   providers: [
+    AiAttachmentsScheduler,
     AiService,
     StreamAiChatAction,
     GenerateAiGreetingAction,

@@ -10,7 +10,7 @@ import { SellerSessionStore } from '../../internal/session-store';
 import type { ClosedOrder } from '../../internal/types';
 import { AUDIO_NOT_UNDERSTOOD_REPLY, SalesAgentService } from '../../seller-agent.service';
 import { FollowUpService } from '../../follow-up.service';
-import { VOICE_NOTE_PLACEHOLDER } from '../whatsapp-web/whatsapp-web-relay.service';
+import { VOICE_NOTE_PLACEHOLDER } from '../../internal/voice-note';
 import { WhatsappOutboundService } from './whatsapp-outbound.service';
 import { resolveWhatsappToken } from './whatsapp-token';
 import { WhatsappWindowService } from './whatsapp-window.service';
