@@ -145,7 +145,7 @@ describe('con un plan de pago vigente: el cambio se PROGRAMA, no se cobra', () =
     expect(result.scheduled_plan).toBeNull();
   });
 
-  it('volver a elegir el plan actual retira el cambio programado', () => {
+  it('con un cambio programado NO se puede volver al plan actual', () => {
     const result = transition({
       plan: SubscriptionPlan.ANNUAL,
       status: SubscriptionStatus.ACTIVE,
@@ -153,9 +153,26 @@ describe('con un plan de pago vigente: el cambio se PROGRAMA, no se cobra', () =
       target: SubscriptionPlan.ANNUAL,
     });
 
-    expect(result.scheduled_plan).toBeNull();
-    expect(result.plan_scheduled_at).toBeNull();
-    expect(result.changed).toBe(true);
+    expect(result).toMatchObject({
+      locked: true,
+      changed: false,
+      scheduled_plan: SubscriptionPlan.MONTHLY,
+    });
+  });
+
+  it('cancelado el plan, elegir el plan programado reactiva la renovación', () => {
+    const result = transition({
+      plan: SubscriptionPlan.ANNUAL,
+      status: SubscriptionStatus.CANCELED,
+      scheduled: SubscriptionPlan.MONTHLY,
+      target: SubscriptionPlan.MONTHLY,
+    });
+
+    expect(result).toMatchObject({
+      status: SubscriptionStatus.ACTIVE,
+      scheduled_plan: SubscriptionPlan.MONTHLY,
+      changed: true,
+    });
   });
 
   it('programar dos veces el mismo cambio no cuenta como cambio', () => {
@@ -226,7 +243,7 @@ describe('volver a free', () => {
     expect(result.changed).toBe(true);
   });
 
-  it('cancelar retira también el cambio programado', () => {
+  it('cancelar conserva el cambio ya hecho: no es un atajo para cambiar dos veces', () => {
     const result = transition({
       plan: SubscriptionPlan.ANNUAL,
       status: SubscriptionStatus.ACTIVE,
@@ -235,8 +252,7 @@ describe('volver a free', () => {
     });
 
     expect(result.status).toBe(SubscriptionStatus.CANCELED);
-    expect(result.scheduled_plan).toBeNull();
-    expect(result.plan_scheduled_at).toBeNull();
+    expect(result.scheduled_plan).toBe(SubscriptionPlan.MONTHLY);
     expect(result.changed).toBe(true);
   });
 

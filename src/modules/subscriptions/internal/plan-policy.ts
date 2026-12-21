@@ -33,36 +33,80 @@ export const hasRunningPaidPeriod = ({ plan, expires_at, now }: PlanPolicyInput)
 /** Desde cuándo se puede pagar el siguiente período. */
 export const renewalOpensAt = (expires_at: Date): Date => addDays(expires_at, -RENEWAL_WINDOW_DAYS);
 
+/**
+ * El cambio de plan que ya está en camino. Solo se permite UNO por período:
+ * mientras exista, no se puede pasar a otro (tampoco volver al actual).
+ */
+export interface PendingChange {
+  plan: SubscriptionPlan;
+  /** Ya hay un período pagado de ese plan esperando su turno. */
+  paid: boolean;
+}
+
+export function resolvePendingChange(input: {
+  current_plan: SubscriptionPlan;
+  scheduled_plan: SubscriptionPlan | null;
+  /** Planes de los períodos pagados que aún no empiezan. */
+  upcoming_plans: SubscriptionPlan[];
+}): PendingChange | null {
+  const { current_plan, scheduled_plan, upcoming_plans } = input;
+  const paidAhead = upcoming_plans.find((plan) => plan !== current_plan) ?? null;
+  if (scheduled_plan && scheduled_plan !== current_plan) {
+    return { plan: scheduled_plan, paid: paidAhead === scheduled_plan };
+  }
+  return paidAhead ? { plan: paidAhead, paid: true } : null;
+}
+
 export type CheckoutDecision =
   | {
       allowed: true;
       /**
        * `now`: el plan pagado aplica de inmediato (prueba o vencida).
-       * `at_period_end`: renovación; el plan cambia al terminar el período vigente.
+       * `at_period_end`: se suma después del período vigente.
        */
       plan_switch: 'now' | 'at_period_end';
     }
   | {
       allowed: false;
-      code: 'RENEWAL_NOT_OPEN';
+      code: 'RENEWAL_NOT_OPEN' | 'PLAN_CHANGE_LOCKED';
       renewal_opens_at: Date;
       period_ends_at: Date;
     };
 
-/** ¿Se puede abrir un pago ahora? */
-export function resolveCheckoutDecision(input: PlanPolicyInput): CheckoutDecision {
+/**
+ * ¿Se puede abrir un pago ahora?
+ *
+ * Más tiempo del MISMO plan se compra cuando sea. Otro plan solo en la ventana
+ * de renovación; y con un cambio ya en camino, solo se paga el plan elegido.
+ * Sin `target_plan` responde si la ventana de renovación está abierta.
+ */
+export function resolveCheckoutDecision(
+  input: PlanPolicyInput & {
+    target_plan?: SubscriptionPlan;
+    pending_change?: PendingChange | null;
+  },
+): CheckoutDecision {
   if (!hasRunningPaidPeriod(input)) {
     return { allowed: true, plan_switch: 'now' };
   }
+  const { target_plan, pending_change = null } = input;
   const opensAt = renewalOpensAt(input.expires_at);
-  // "Le queda exactamente un mes o más" → todavía no se cobra.
-  if (input.now.getTime() <= opensAt.getTime()) {
-    return {
-      allowed: false,
-      code: 'RENEWAL_NOT_OPEN',
-      renewal_opens_at: opensAt,
-      period_ends_at: input.expires_at,
-    };
+  const refuse = (code: 'RENEWAL_NOT_OPEN' | 'PLAN_CHANGE_LOCKED'): CheckoutDecision => ({
+    allowed: false,
+    code,
+    renewal_opens_at: opensAt,
+    period_ends_at: input.expires_at,
+  });
+
+  if (target_plan && pending_change && target_plan !== pending_change.plan) {
+    return refuse('PLAN_CHANGE_LOCKED');
+  }
+  const extendsOwnPlan = pending_change
+    ? pending_change.paid && target_plan === pending_change.plan
+    : target_plan === input.plan;
+  // "Le queda exactamente un mes o más" → otro plan todavía no se cobra.
+  if (!extendsOwnPlan && input.now.getTime() <= opensAt.getTime()) {
+    return refuse('RENEWAL_NOT_OPEN');
   }
   return { allowed: true, plan_switch: 'at_period_end' };
 }

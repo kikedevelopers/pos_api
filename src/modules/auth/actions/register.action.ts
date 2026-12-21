@@ -11,10 +11,7 @@ import type { AppConfig } from '@/config/app.config';
 import { SendWelcomeEmailAction } from '@/modules/mail/actions/send-welcome-email.action';
 import { seedSystemRolesForCompany } from '@/modules/roles/internal/system-roles';
 import { CreateSubscriptionAction } from '@/modules/subscriptions/actions/create-subscription.action';
-import {
-  SUBSCRIPTION_MIGRATION_DAYS,
-  SUBSCRIPTION_TRIAL_DAYS,
-} from '@/modules/subscriptions/subscriptions.constants';
+import { SUBSCRIPTION_MIGRATION_DAYS } from '@/modules/subscriptions/subscriptions.constants';
 import { User, UserType } from '@/modules/users/entities/user.entity';
 
 import type { AuthResponseDto, RegisterResponseDto } from '../dto/auth-response.dto';
@@ -174,13 +171,14 @@ export class RegisterAction {
       await seedSystemRolesForCompany(manager, companyId);
 
       // 6. Suscripción ÚNICA del owner — vive en el negocio principal y cubre
-      //    también sus futuras sucursales. Registro normal = 7 días; migración
+      //    también sus futuras sucursales. Registro normal = días vigentes; migración
       //    desde POS offline = 1 día. Cuando vence se bloquea TODA la cuenta.
       await this.createSubscriptionAction.execute(manager, {
         companyId,
         ownerUserId: Number(saved.id),
         startedAt: new Date(),
-        durationDays: fromOfflineMigration ? SUBSCRIPTION_MIGRATION_DAYS : SUBSCRIPTION_TRIAL_DAYS,
+        // Registro normal: sin duración → los días de prueba vigentes.
+        durationDays: fromOfflineMigration ? SUBSCRIPTION_MIGRATION_DAYS : undefined,
       });
 
       if (!skipActivation) {

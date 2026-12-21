@@ -6,12 +6,14 @@ import {
   SubscriptionPlan,
   SubscriptionStatus,
 } from '../entities/subscription.entity';
-import { addDays, SUBSCRIPTION_TRIAL_DAYS } from '../subscriptions.constants';
+import { PlatformSettingsService } from '@/modules/platform-settings/platform-settings.service';
+
+import { addDays } from '../subscriptions.constants';
 
 /**
  * Crea la suscripción inicial (trial) de una company recién registrada.
  *
- * `expires_at = startedAt + SUBSCRIPTION_TRIAL_DAYS días`.
+ * `expires_at = startedAt + días de prueba vigentes` (ajustables en kdevs-admin).
  *
  * Diseñada para ejecutarse DENTRO de la transacción del `RegisterAction` —
  * exige el `manager` para forzar atomicidad. Si el registro falla en cualquier
@@ -23,7 +25,7 @@ export interface CreateSubscriptionInput {
   startedAt: Date;
   /**
    * Duración (en días) de la ventana de vigencia del trial. Opcional: si se
-   * omite se usa `SUBSCRIPTION_TRIAL_DAYS` (7), que es el registro normal.
+   * omite se usan los días de prueba vigentes, que es el registro normal.
    * El flujo de migración desde un POS offline pasa
    * `SUBSCRIPTION_MIGRATION_DAYS` (1).
    */
@@ -34,11 +36,13 @@ export interface CreateSubscriptionInput {
 export class CreateSubscriptionAction {
   private readonly logger = new Logger(CreateSubscriptionAction.name);
 
+  constructor(private readonly platformSettings: PlatformSettingsService) {}
+
   async execute(manager: EntityManager, input: CreateSubscriptionInput): Promise<Subscription> {
     const repo = manager.getRepository(Subscription);
 
     const startedAt = input.startedAt;
-    const durationDays = input.durationDays ?? SUBSCRIPTION_TRIAL_DAYS;
+    const durationDays = input.durationDays ?? (await this.platformSettings.getTrialDays(manager));
     const expiresAt = addDays(startedAt, durationDays);
 
     const subscription = repo.create({

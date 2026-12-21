@@ -18,7 +18,7 @@ import { IsEmail, IsNotEmpty, IsString, MaxLength, MinLength } from 'class-valid
  *   - `password`: 8-128 chars (la política de complejidad vive en el cliente).
  *
  * NO expone `from_offline_migration`: una cuenta creada desde el panel es un
- * registro normal (trial de 7 días), nunca una migración offline.
+ * registro normal (trial con los días vigentes), nunca una migración offline.
  */
 export class CreateTenantDto {
   @ApiProperty({ example: 'Kike', maxLength: 100 })

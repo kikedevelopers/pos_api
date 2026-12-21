@@ -156,7 +156,7 @@ export class SuperadminController {
     description:
       'Reutiliza el flujo de registro cloud de placepos: crea atómicamente la ' +
       'company, el owner (argon2id), su membresía, los seeds esenciales y una ' +
-      'suscripción trial de 7 días. La cuenta queda lista para iniciar sesión ' +
+      'suscripción trial con los días de prueba vigentes. La cuenta queda lista para iniciar sesión ' +
       'en placepos. Requiere firma superadmin válida. 409 si el email ya existe.',
   })
   @ApiResponse({ status: HttpStatus.CREATED, type: SuperadminCreateTenantResponseDto })

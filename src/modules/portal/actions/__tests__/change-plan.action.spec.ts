@@ -1,4 +1,4 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 
 import {
   Subscription,
@@ -33,7 +33,10 @@ const baseSubscription = {
   plan_scheduled_at: null as Date | null,
 };
 
-function build(overrides: Partial<typeof baseSubscription> | null = {}): {
+function build(
+  overrides: Partial<typeof baseSubscription> | null = {},
+  upcoming: SubscriptionPlan[] = [],
+): {
   action: ChangePlanAction;
   manager: { update: jest.Mock };
   lock: jest.Mock;
@@ -53,7 +56,10 @@ function build(overrides: Partial<typeof baseSubscription> | null = {}): {
   };
   const manager = {
     update: jest.fn().mockResolvedValue(undefined),
-    getRepository: () => ({ createQueryBuilder: () => queryBuilder }),
+    getRepository: () => ({
+      createQueryBuilder: () => queryBuilder,
+      find: () => Promise.resolve(upcoming.map((plan) => ({ plan }))),
+    }),
   };
   const repo = {
     manager: {
@@ -135,26 +141,6 @@ describe('con un plan de pago vigente', () => {
     expect(result.can_pay_now).toBe(false);
     expect(result.renewal_opens_at).not.toBeNull();
   });
-
-  it('volver a elegir el plan actual retira el cambio programado', async () => {
-    const { action, manager } = build({
-      ...annualRunning,
-      scheduled_plan: SubscriptionPlan.MONTHLY,
-      plan_scheduled_at: new Date('2026-08-10T00:00:00.000Z'),
-    });
-
-    const result = await action.execute(OWNER_ID, COMPANY_ID, SubscriptionPlan.ANNUAL);
-
-    const [, , written] = manager.update.mock.calls[0] as [
-      unknown,
-      string,
-      Record<string, unknown>,
-    ];
-    expect(written.scheduled_plan).toBeNull();
-    expect(written).not.toHaveProperty('plan');
-    expect(written).not.toHaveProperty('expires_at');
-    expect(result.scheduled_plan).toBeNull();
-  });
 });
 
 describe('volver a free', () => {
@@ -226,5 +212,54 @@ describe('quién puede cambiarlo', () => {
     await action.execute(OWNER_ID, COMPANY_ID, SubscriptionPlan.ANNUAL);
 
     expect(subscriptionsService.findApplicable).toHaveBeenCalledWith(COMPANY_ID);
+  });
+});
+
+describe('un solo cambio de plan', () => {
+  const annual = {
+    plan: SubscriptionPlan.ANNUAL,
+    status: SubscriptionStatus.ACTIVE,
+    expires_at: new Date(Date.now() + 376 * 24 * 60 * 60 * 1000),
+  };
+
+  it('programado el mensual, volver al anual → 409 y no se escribe nada', async () => {
+    const { action, manager } = build({ ...annual, scheduled_plan: SubscriptionPlan.MONTHLY });
+
+    await expect(
+      action.execute(OWNER_ID, COMPANY_ID, SubscriptionPlan.ANNUAL),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(manager.update).not.toHaveBeenCalled();
+  });
+
+  it('con el mensual ya pagado tampoco', async () => {
+    const { action, manager } = build(annual, [SubscriptionPlan.MONTHLY]);
+
+    await expect(
+      action.execute(OWNER_ID, COMPANY_ID, SubscriptionPlan.ANNUAL),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(manager.update).not.toHaveBeenCalled();
+  });
+
+  it('cancelar y reactivar conserva el cambio hecho (no es un atajo)', async () => {
+    const { action, manager } = build({ ...annual, scheduled_plan: SubscriptionPlan.MONTHLY });
+
+    await action.execute(OWNER_ID, COMPANY_ID, SubscriptionPlan.FREE);
+
+    expect(manager.update).toHaveBeenCalledWith(
+      Subscription,
+      '1',
+      expect.objectContaining({
+        status: SubscriptionStatus.CANCELED,
+        scheduled_plan: SubscriptionPlan.MONTHLY,
+      }),
+    );
+  });
+
+  it('una prórroga del MISMO plan por empezar no cuenta como cambio', async () => {
+    const { action } = build(annual, [SubscriptionPlan.ANNUAL]);
+
+    await expect(
+      action.execute(OWNER_ID, COMPANY_ID, SubscriptionPlan.MONTHLY),
+    ).resolves.toMatchObject({ scheduled_plan: SubscriptionPlan.MONTHLY });
   });
 });

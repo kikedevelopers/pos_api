@@ -1,6 +1,14 @@
-import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
+
+import { findPendingChange } from '@/modules/billing/internal/find-pending-change';
 
 import {
   SubscriptionResponseDto,
@@ -66,6 +74,7 @@ export class ChangePlanAction {
         .where('s.id = :id', { id: subscription.id })
         .getOneOrFail();
 
+      const now = new Date();
       const next = resolvePlanTransition({
         current_plan: row.plan,
         current_status: row.status,
@@ -73,8 +82,16 @@ export class ChangePlanAction {
         current_scheduled_plan: row.scheduled_plan ?? null,
         current_expires_at: row.expires_at,
         target_plan: targetPlan,
-        now: new Date(),
+        pending_change: await findPendingChange(manager, row, now),
+        now,
       });
+      if (next.locked) {
+        throw new ConflictException({
+          message:
+            'Ya hiciste un cambio de plan. Podrás cambiar de nuevo cuando empiece el plan elegido.',
+          payload: { code: 'PLAN_CHANGE_LOCKED' },
+        });
+      }
 
       // Se escribe siempre (aunque `changed` sea false): la transición es
       // idempotente y así una fila con un `plan_requested_at` colgado de una

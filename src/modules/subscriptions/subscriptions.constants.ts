@@ -1,16 +1,9 @@
 /**
- * Días de trial (gracia) que se otorgan al crear la suscripción de una company.
- *
- * `expires_at = started_at + SUBSCRIPTION_TRIAL_DAYS días`. No hay renovación
- * implementada todavía: cuando vence, la company queda bloqueada.
- */
-export const SUBSCRIPTION_TRIAL_DAYS = 7;
-
-/**
  * Días de trial cuando la cuenta cloud se crea DESDE un POS offline
  * (`placepos`) en su PRIMERA migración a "modo cloud".
  *
- * Es deliberadamente más corto que `SUBSCRIPTION_TRIAL_DAYS`: la migración
+ * Es la ventana más corta posible (los días de prueba normales, ajustables en
+ * kdevs-admin, nunca bajan de 1): la migración
  * desde offline crea la cuenta y sube el backup en el mismo flujo, así que el
  * negocio ya está "vivo" y solo necesita una ventana mínima para activar el
  * pago. Auto-protegido: nadie pediría MENOS días para abusar, por eso el flag

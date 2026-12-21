@@ -6,6 +6,7 @@ import {
   planSwitchesNow,
   renewalOpensAt,
   resolveCheckoutDecision,
+  resolvePendingChange,
 } from '../plan-policy';
 
 // ---------------------------------------------------------------------------
@@ -140,5 +141,23 @@ describe('planSwitchesNow', () => {
         paid_plan: SubscriptionPlan.MONTHLY,
       }),
     ).toBe(true);
+  });
+});
+
+describe('resolvePendingChange', () => {
+  const current_plan = SubscriptionPlan.ANNUAL;
+  const { MONTHLY, ANNUAL } = SubscriptionPlan;
+
+  it.each([
+    [null, [], null],
+    [null, [ANNUAL], null],
+    [ANNUAL, [], null],
+    [MONTHLY, [], { plan: MONTHLY, paid: false }],
+    [MONTHLY, [MONTHLY], { plan: MONTHLY, paid: true }],
+    [null, [ANNUAL, MONTHLY], { plan: MONTHLY, paid: true }],
+  ])('programado %s, pagado %j', (scheduled_plan, upcoming_plans, expected) => {
+    expect(resolvePendingChange({ current_plan, scheduled_plan, upcoming_plans })).toEqual(
+      expected,
+    );
   });
 });

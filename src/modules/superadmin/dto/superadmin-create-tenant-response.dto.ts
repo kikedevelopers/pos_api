@@ -23,7 +23,7 @@ export class SuperadminCreateTenantResponseDto {
 
   @ApiProperty({
     example: '2026-07-03T12:00:00.000Z',
-    description: 'Vencimiento del trial (7 días desde la creación).',
+    description: 'Vencimiento del trial (días de prueba vigentes desde la creación).',
   })
   subscriptionExpiresAt!: string;
 }

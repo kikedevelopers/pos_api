@@ -10,6 +10,7 @@ import {
   SubscriptionPayment,
   SubscriptionPaymentStatus,
 } from '@/modules/billing/entities/subscription-payment.entity';
+import { PlatformSettingsService } from '@/modules/platform-settings/platform-settings.service';
 import type { WompiTransaction } from '@/modules/billing/wompi/wompi.types';
 import { SubscriptionsService } from '@/modules/subscriptions/subscriptions.service';
 import { Subscription } from '@/modules/subscriptions/entities/subscription.entity';
@@ -55,6 +56,7 @@ function buildApply(): ApplyWompiTransactionAction {
     alerts as never,
     db,
     db.getRepository(SubscriptionPayment),
+    new PlatformSettingsService(db, alerts as never),
   );
 }
 

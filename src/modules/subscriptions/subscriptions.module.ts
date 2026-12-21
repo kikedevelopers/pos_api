@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { PlatformSettingsModule } from '@/modules/platform-settings/platform-settings.module';
+
 import { CreateSubscriptionAction } from './actions/create-subscription.action';
 import { Subscription } from './entities/subscription.entity';
 import { SubscriptionsController } from './subscriptions.controller';
@@ -20,7 +22,7 @@ import { SubscriptionsService } from './subscriptions.service';
  *   - `CreateSubscriptionAction` → consumido por `RegisterAction`.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([Subscription])],
+  imports: [TypeOrmModule.forFeature([Subscription]), PlatformSettingsModule],
   controllers: [SubscriptionsController],
   providers: [SubscriptionsService, CreateSubscriptionAction],
   exports: [SubscriptionsService, CreateSubscriptionAction],
