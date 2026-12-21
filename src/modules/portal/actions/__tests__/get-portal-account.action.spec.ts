@@ -63,7 +63,14 @@ function build(opts: { upcoming?: object | null; sub?: object | null } = {}) {
       return qb;
     },
   };
-  const paymentsRepo = { findOne: jest.fn().mockResolvedValue(opts.upcoming ?? null) };
+  const paymentsRepo = {
+    findOne: jest.fn().mockResolvedValue(opts.upcoming ?? null),
+    manager: {
+      getRepository: () => ({
+        find: () => Promise.resolve(opts.upcoming ? [opts.upcoming] : []),
+      }),
+    },
+  };
   const action = new GetPortalAccountAction(
     usersService as never,
     subscriptionsService as never,
@@ -84,6 +91,7 @@ describe('GetPortalAccountAction · período ya pagado por empezar', () => {
 
     const account = await action.execute(7, 42);
 
+    expect(account.pending_change).toEqual({ plan: 'monthly', paid: true });
     expect(account.upcoming_period).toEqual({
       plan: 'monthly',
       starts_at: starts.toISOString(),
@@ -104,6 +112,7 @@ describe('GetPortalAccountAction · período ya pagado por empezar', () => {
     const account = await action.execute(7, 42);
 
     expect(account.upcoming_period).toBeNull();
+    expect(account.pending_change).toBeNull();
     expect(account.subscription?.plan).toBe('annual');
   });
 

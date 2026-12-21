@@ -5,9 +5,10 @@ import type { ChatTurn, GeminiPart } from './gemini.types';
  * qué se acepta, cómo se nombra y cómo viaja cada archivo dentro del historial
  * que se le manda a Gemini.
  *
- * Los bytes viven en el Files API de Google (subidos UNA vez); en cada turno
- * solo viaja su URI. El cliente nunca manda la URI: manda el `id` de
- * `ai_attachments` y el servidor la resuelve filtrando por company y usuario.
+ * Los bytes se guardan en `ai_attachments` mientras el adjunto está vigente y en
+ * cada turno viajan con la petición, para que los lea la IA del PROPIO negocio
+ * (Gemini, ChatGPT o Claude). El cliente solo manda el `id`; el servidor lo
+ * resuelve filtrando por company y usuario.
  */
 
 /** Tipos que Gemini lee y que el negocio necesita: fotos de facturas y PDF. */
@@ -36,9 +37,12 @@ export const MAX_ATTACHMENTS_PER_TURN = 5;
 export const MAX_ATTACHMENTS_PER_REQUEST = 8;
 
 /**
- * Vigencia de un adjunto. Google borra el archivo a las 48 h: el id vence
- * antes, así un id vigente nunca apunta a un archivo que ya no existe.
+ * Peso total de archivos que viaja en una pregunta (lo que aceptan los tres
+ * proveedores); entran primero los más recientes.
  */
+export const MAX_ATTACHMENT_REQUEST_BYTES = 20 * 1024 * 1024;
+
+/** Vigencia de un adjunto. */
 export const ATTACHMENT_TTL_HOURS = 47;
 
 /** Largo máximo del nombre que se guarda y se le muestra al modelo. */
@@ -179,12 +183,13 @@ export interface ResolvedAttachment {
   id: string;
   file_name: string;
   mime_type: string;
-  gemini_file_uri: string;
+  size_bytes: number;
+  content_base64: string;
 }
 
 /**
  * Partes de Gemini que acompañan a un turno del usuario, ANTES de su texto:
- *   - vigente y reciente → etiqueta con el nombre + el archivo (`fileData`);
+ *   - vigente y reciente → etiqueta con el nombre + el archivo (`inlineData`);
  *   - vigente pero viejo → solo la mención (no se reenvía);
  *   - vencido o ajeno    → aviso de que ya no está (nunca se revela por qué:
  *     un id de otro negocio se ve igual que uno vencido).
@@ -193,6 +198,16 @@ export const buildAttachmentPartsResolver = (
   resolved: ReadonlyMap<string, ResolvedAttachment>,
   included: ReadonlySet<string>,
 ): ((turn: ChatTurn) => GeminiPart[]) => {
+  // Del más reciente al más viejo hasta llenar el cupo de peso.
+  const sent = new Set<string>();
+  let bytes = 0;
+  for (const id of [...included].reverse()) {
+    const size = Number(resolved.get(id)?.size_bytes ?? 0);
+    if (bytes + size <= MAX_ATTACHMENT_REQUEST_BYTES) {
+      bytes += size;
+      sent.add(id);
+    }
+  }
   return (turn) => {
     if (turn?.role !== 'user') {
       return [];
@@ -206,7 +221,7 @@ export const buildAttachmentPartsResolver = (
         });
         continue;
       }
-      if (!included.has(id)) {
+      if (!sent.has(id)) {
         parts.push({
           text: `[Archivo «${attachment.file_name}» adjuntado antes en la conversación; ya no se te reenvía. Si lo necesitas, pídele al usuario que lo adjunte de nuevo.]`,
         });
@@ -214,7 +229,7 @@ export const buildAttachmentPartsResolver = (
       }
       parts.push({ text: `[Archivo adjunto: «${attachment.file_name}»]` });
       parts.push({
-        fileData: { mimeType: attachment.mime_type, fileUri: attachment.gemini_file_uri },
+        inlineData: { mimeType: attachment.mime_type, data: attachment.content_base64 },
       });
     }
     return parts;

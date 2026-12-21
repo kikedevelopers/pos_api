@@ -1,5 +1,6 @@
 import type {
   ChatCompletion,
+  ChatCompletionContentPart,
   ChatCompletionCreateParamsNonStreaming,
   ChatCompletionMessageParam,
   ChatCompletionTool,
@@ -15,6 +16,8 @@ import type {
 import {
   CALL_ID_KEY,
   MIN_REASONING_OUTPUT_TOKENS,
+  PORTABLE_IMAGE_TYPES,
+  UNREADABLE_FILE_NOTE,
   callIdsOf,
   declarationsOf,
   parametersOf,
@@ -28,6 +31,22 @@ import {
 
 /** Modelos de OpenAI que razonan: no aceptan `temperature` distinta de 1. */
 export const isOpenAiReasoningModel = (model: string): boolean => /^(gpt-5|o\d)/i.test(model);
+
+/** Turno del usuario con archivos: texto, fotos y PDF en su orden. */
+const userContentOf = (parts: GeminiPart[]): ChatCompletionContentPart[] =>
+  parts.flatMap((part): ChatCompletionContentPart[] => {
+    if (part.inlineData) {
+      const { mimeType, data } = part.inlineData;
+      const url = `data:${mimeType};base64,${data}`;
+      if (mimeType === 'application/pdf') {
+        return [{ type: 'file', file: { filename: 'adjunto.pdf', file_data: url } }];
+      }
+      return PORTABLE_IMAGE_TYPES.has(mimeType)
+        ? [{ type: 'image_url', image_url: { url } }]
+        : [{ type: 'text', text: UNREADABLE_FILE_NOTE }];
+    }
+    return part.text ? [{ type: 'text', text: part.text }] : [];
+  });
 
 /** Traduce el body interno (formato Gemini) a Chat Completions de OpenAI. */
 export const toOpenAiRequest = (
@@ -85,6 +104,10 @@ export const toOpenAiRequest = (
       });
     }
     pendingCallIds = [];
+    if (content.parts.some((part) => part.inlineData)) {
+      messages.push({ role: 'user', content: userContentOf(content.parts) });
+      return;
+    }
     const text = textOf(content.parts);
     if (text) {
       messages.push({ role: 'user', content: text });

@@ -57,6 +57,30 @@ export interface AiKeyVerificationView {
 /** Fallos que significan "la llave ya no sirve": se le muestran al dueño. */
 const PERSISTENT_FAILURES = new Set(['invalid_key', 'no_quota', 'model_unavailable']);
 
+/** Estado de la conexión para la barra inferior de la app. */
+export type AiHealthState = 'none' | 'online' | 'degraded' | 'error';
+
+export interface AiProviderHealthView {
+  state: AiHealthState;
+  provider_label: string | null;
+  message: string | null;
+}
+
+/** Cada cuánto se vuelve a comprobar la llave (listar modelos: no gasta tokens). */
+export const HEALTH_PROBE_TTL_MS = 5 * 60_000;
+/** Cuánto pesa un fallo pasajero (saturación, red) sobre el estado. */
+export const HEALTH_INCIDENT_WINDOW_MS = 10 * 60_000;
+/** Respuestas buenas seguidas que dan por superado un fallo pasajero. */
+export const HEALTH_RECOVERY_SUCCESSES = 3;
+
+const TRANSIENT_FAILURES = new Set(['rate_limited', 'unavailable', 'network']);
+
+interface Incident {
+  message: string;
+  at: number;
+  successes: number;
+}
+
 /** Caché de credenciales por company: el agente responde sin ir a la BD. */
 const CACHE_TTL_MS = 60_000;
 
@@ -77,6 +101,8 @@ interface CacheEntry {
 export class AiProviderConnectionsService {
   private readonly logger = new Logger(AiProviderConnectionsService.name);
   private readonly cache = new Map<number, CacheEntry>();
+  private readonly incidents = new Map<number, Incident>();
+  private readonly probes = new Map<number, { failure?: ProviderFailure; at: number }>();
 
   constructor(
     @InjectRepository(AiProviderConnectionEntity)
@@ -111,6 +137,49 @@ export class AiProviderConnectionsService {
 
   invalidate(company_id: number): void {
     this.cache.delete(company_id);
+    this.incidents.delete(company_id);
+    this.probes.delete(company_id);
+  }
+
+  /**
+   * Cómo está la cuenta de IA del negocio. `error` = no sirve; `degraded` =
+   * sirve pero ha fallado hace poco; `none` = no hay cuenta activa.
+   */
+  async health(company_id: number): Promise<AiProviderHealthView> {
+    const row = await this.findRow(company_id);
+    if (!row?.is_active) {
+      return { state: 'none', provider_label: null, message: null };
+    }
+    const provider_label = AI_PROVIDER_CATALOG[row.provider].label;
+    const view = (state: AiHealthState, message: string | null): AiProviderHealthView => ({
+      state,
+      provider_label,
+      message,
+    });
+    if (row.last_error) {
+      return view('error', row.last_error);
+    }
+    const api_key = decryptSecret(row.api_key_ciphertext, this.secret);
+    if (!api_key) {
+      return view('error', 'No se pudo leer tu llave guardada. Vuelve a conectarla.');
+    }
+
+    let probe = this.probes.get(company_id);
+    if (!probe || Date.now() - probe.at >= HEALTH_PROBE_TTL_MS) {
+      const verification = await this.runner.verify(row.provider, api_key);
+      probe = { failure: verification.failure, at: Date.now() };
+      this.probes.set(company_id, probe);
+    }
+    if (probe.failure) {
+      const transient = TRANSIENT_FAILURES.has(probe.failure.kind);
+      return view(transient ? 'degraded' : 'error', probe.failure.message);
+    }
+
+    const incident = this.incidents.get(company_id);
+    if (incident && Date.now() - incident.at < HEALTH_INCIDENT_WINDOW_MS) {
+      return view('degraded', incident.message);
+    }
+    return view('online', null);
   }
 
   async get(company_id: number): Promise<AiProviderConnectionView> {
@@ -260,6 +329,9 @@ export class AiProviderConnectionsService {
 
   /** Registra el fallo de la llave para mostrárselo al dueño (nunca lanza). */
   async reportFailure(company_id: number, failure: ProviderFailure): Promise<void> {
+    if (TRANSIENT_FAILURES.has(failure.kind)) {
+      this.incidents.set(company_id, { message: failure.message, at: Date.now(), successes: 0 });
+    }
     if (!PERSISTENT_FAILURES.has(failure.kind)) {
       return;
     }
@@ -282,6 +354,10 @@ export class AiProviderConnectionsService {
 
   /** Limpia el aviso de fallo cuando la llave vuelve a funcionar (nunca lanza). */
   async reportSuccess(company_id: number): Promise<void> {
+    const incident = this.incidents.get(company_id);
+    if (incident && ++incident.successes >= HEALTH_RECOVERY_SUCCESSES) {
+      this.incidents.delete(company_id);
+    }
     const cached = this.cache.get(company_id);
     if (!cached?.has_error) {
       return;

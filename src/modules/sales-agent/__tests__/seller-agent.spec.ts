@@ -47,6 +47,7 @@ interface Harness {
   streamRound: jest.Mock;
   execute: jest.Mock;
   isEnabled: jest.Mock;
+  hasOwnAccount: jest.Mock;
   getSettings: jest.Mock;
   getCart: jest.Mock;
   dataSource: DataSource;
@@ -67,10 +68,12 @@ const makeService = (): Harness => {
 
   const streamRound = jest.fn();
   const isEnabled = jest.fn().mockReturnValue(true);
+  const hasOwnAccount = jest.fn().mockResolvedValue(true);
   const gemini = {
     isEnabled,
     // Sin cuenta propia del negocio: igual que `isEnabled` (IA de PlacePOS).
     isEnabledFor: jest.fn(async () => isEnabled() as boolean),
+    hasOwnAccount,
     resolveModel: (m?: string) => m ?? 'gemini-flash-latest',
     streamRound,
   } as unknown as GeminiClient;
@@ -116,6 +119,7 @@ const makeService = (): Harness => {
     guard,
     streamRound,
     execute,
+    hasOwnAccount,
     isEnabled,
     getSettings,
     getCart,
@@ -340,14 +344,16 @@ describe('SalesAgentService.handleMessage', () => {
     expect(result.orders).toEqual([]);
   });
 
-  it('si la IA no está configurada responde el fallback y no llama al modelo', async () => {
-    const { service, streamRound, isEnabled } = makeService();
-    isEnabled.mockReturnValue(false);
+  it('sin cuenta de IA propia calla y no llama al modelo (aunque haya IA de PlacePOS)', async () => {
+    const { service, streamRound, hasOwnAccount } = makeService();
+    hasOwnAccount.mockResolvedValue(false);
 
     const result = await service.handleMessage(CONTEXT, turns);
 
-    expect(result.reply).toMatch(/no puedo atenderte/i);
+    expect(result).toEqual({ reply: '', orders: [], silent: true });
     expect(streamRound).not.toHaveBeenCalled();
+    await expect(service.hasOwnAi(7)).resolves.toBe(false);
+    expect(hasOwnAccount).toHaveBeenLastCalledWith(7);
   });
 });
 
@@ -457,8 +463,15 @@ describe('SalesAgentService.transcribeAudio', () => {
     await expect(service.transcribeAudio(audio)).resolves.toBeNull();
   });
 
-  it('rechaza sin llamar a la IA: sin IA, sin datos, MIME no-audio o audio enorme', async () => {
-    const { service, streamRound, isEnabled } = makeService();
+  it('la nota de voz va solo con la cuenta del negocio', async () => {
+    const { service, streamRound } = makeService();
+    streamRound.mockResolvedValueOnce(round({ text: 'hola' }));
+    await service.transcribeAudio(audio);
+    expect(streamRound.mock.calls[0][1]).toMatchObject({ own_account_only: true });
+  });
+
+  it('rechaza sin llamar a la IA: sin datos, MIME no-audio o audio enorme', async () => {
+    const { service, streamRound } = makeService();
     await expect(
       service.transcribeAudio({ companyId: 7, data: '', mime_type: 'audio/ogg' }),
     ).resolves.toBeNull();
@@ -472,8 +485,6 @@ describe('SalesAgentService.transcribeAudio', () => {
         mime_type: 'audio/ogg',
       }),
     ).resolves.toBeNull();
-    isEnabled.mockReturnValue(false);
-    await expect(service.transcribeAudio(audio)).resolves.toBeNull();
     expect(streamRound).not.toHaveBeenCalled();
   });
 });

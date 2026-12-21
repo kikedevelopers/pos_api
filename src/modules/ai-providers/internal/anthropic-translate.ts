@@ -25,6 +25,8 @@ import {
   textOf,
   toolModeOf,
   toolNamesInHistory,
+  PORTABLE_IMAGE_TYPES,
+  UNREADABLE_FILE_NOTE,
 } from './translate-common';
 
 /**
@@ -53,6 +55,26 @@ const rawContentOf = (parts: GeminiPart[]): BetaContentBlockParam[] | null => {
   }
   return null;
 };
+
+/** Turno del usuario con archivos: texto, fotos y PDF en su orden. */
+const userBlocksOf = (parts: GeminiPart[]): UserBlock[] =>
+  parts.flatMap((part): UserBlock[] => {
+    if (part.inlineData) {
+      const { mimeType, data } = part.inlineData;
+      if (mimeType === 'application/pdf') {
+        return [{ type: 'document', source: { type: 'base64', media_type: mimeType, data } }];
+      }
+      return PORTABLE_IMAGE_TYPES.has(mimeType)
+        ? [
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: mimeType as 'image/jpeg', data },
+            },
+          ]
+        : [{ type: 'text', text: UNREADABLE_FILE_NOTE }];
+    }
+    return part.text ? [{ type: 'text', text: part.text }] : [];
+  });
 
 /** Traduce el body interno (formato Gemini) a la Messages API de Claude. */
 export const toAnthropicRequest = (
@@ -130,8 +152,10 @@ export const toAnthropicRequest = (
       });
     }
     pendingCallIds = [];
-    const text = textOf(content.parts);
-    if (text) {
+    if (content.parts.some((part) => part.inlineData)) {
+      blocks.push(...userBlocksOf(content.parts));
+    } else if (textOf(content.parts)) {
+      const text = textOf(content.parts);
       blocks.push({ type: 'text', text });
     }
     push('user', blocks);

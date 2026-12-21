@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { AuthModule } from '@/modules/auth/auth.module';
 import { SubscriptionPayment } from '@/modules/billing/entities/subscription-payment.entity';
+import { CompaniesModule } from '@/modules/companies/companies.module';
 import { CompanyMember } from '@/modules/companies/entities/company-member.entity';
 import { Company } from '@/modules/companies/entities/company.entity';
 import { Subscription } from '@/modules/subscriptions/entities/subscription.entity';
@@ -11,7 +12,9 @@ import { UsersModule } from '@/modules/users/users.module';
 
 import { ChangePlanAction } from './actions/change-plan.action';
 import { GetPortalAccountAction } from './actions/get-portal-account.action';
+import { ListPortalBranchesAction } from './actions/list-portal-branches.action';
 import { PortalLoginAction } from './actions/portal-login.action';
+import { UpdatePortalProfileAction } from './actions/update-portal-profile.action';
 import { PortalController } from './portal.controller';
 
 /**
@@ -30,8 +33,15 @@ import { PortalController } from './portal.controller';
     AuthModule,
     UsersModule,
     SubscriptionsModule,
+    CompaniesModule,
   ],
   controllers: [PortalController],
-  providers: [PortalLoginAction, GetPortalAccountAction, ChangePlanAction],
+  providers: [
+    PortalLoginAction,
+    GetPortalAccountAction,
+    ChangePlanAction,
+    UpdatePortalProfileAction,
+    ListPortalBranchesAction,
+  ],
 })
 export class PortalModule {}

@@ -58,11 +58,13 @@ const makeWorker = (ownerChatId: string | null = '111') => {
   const greeting = jest.fn().mockResolvedValue('¡Hola! Soy Diana.');
   const transcribeAudio = jest.fn().mockResolvedValue('¿tienes maní dulce?');
   const isMuted = jest.fn().mockResolvedValue(false);
+  const hasOwnAi = jest.fn().mockResolvedValue(true);
   const agent = {
     handleMessage,
     greeting,
     transcribeAudio,
     isMuted,
+    hasOwnAi,
   } as unknown as SalesAgentService;
 
   const reset = jest.fn();
@@ -126,6 +128,7 @@ const makeWorker = (ownerChatId: string | null = '111') => {
     typing,
     memory,
     isMuted,
+    hasOwnAi,
     downloadFile,
     transcribeAudio,
     sendMessage,
@@ -261,6 +264,16 @@ describe('TelegramBotWorker.process — Telegram Business y toma de control', ()
     await h.run(businessMessage({ fromBusinessSide: true, sentByBot: true }));
     expect(h.pause).not.toHaveBeenCalled();
     expect(h.handleMessage).not.toHaveBeenCalled();
+  });
+
+  it('sin cuenta de IA propia: registra el mensaje y no responde ni transcribe', async () => {
+    const h = makeWorker();
+    h.hasOwnAi.mockResolvedValue(false);
+    await h.run(businessMessage());
+    expect(h.record).toHaveBeenCalled();
+    expect(h.handleMessage).not.toHaveBeenCalled();
+    expect(h.transcribeAudio).not.toHaveBeenCalled();
+    expect(h.sendMessage).not.toHaveBeenCalled();
   });
 
   it('con el chat pausado no responde al cliente', async () => {

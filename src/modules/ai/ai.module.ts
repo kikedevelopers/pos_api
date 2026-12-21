@@ -15,6 +15,7 @@ import { SalesModule } from '@/modules/sales/sales.module';
 import { TreasuryModule } from '@/modules/treasury/treasury.module';
 import { WalletsModule } from '@/modules/wallets/wallets.module';
 
+import { AiAttachmentsScheduler } from './ai-attachments.scheduler';
 import { AiAttachmentsAction } from './actions/ai-attachments.action';
 import { AiCreditsAction } from './actions/ai-credits.action';
 import { GenerateAiGreetingAction } from './actions/generate-ai-greeting.action';
@@ -28,7 +29,6 @@ import { StreamAiChatAction } from './actions/stream-ai-chat.action';
 import { AiController } from './ai.controller';
 import { AiService } from './ai.service';
 import { GeminiClient } from './internal/gemini-client';
-import { GeminiFilesClient } from './internal/gemini-files';
 
 /**
  * Módulo `ai` — Place, el asistente del negocio (Google Gemini + herramientas
@@ -53,7 +53,7 @@ import { GeminiFilesClient } from './internal/gemini-files';
  * No declara entidades: el historial del chat vive en el cliente. Sus tablas
  * propias se manejan con SQL plano: `ai_pending_actions` (gastos, pedidos,
  * movimientos de saldo y compras esperando el "sí" del usuario) y
- * `ai_attachments` (dueño de cada foto/PDF subido al Files API de Google).
+ * `ai_attachments` (dueño de cada foto/PDF subido al chat).
  */
 @Module({
   imports: [
@@ -73,6 +73,7 @@ import { GeminiFilesClient } from './internal/gemini-files';
   ],
   controllers: [AiController],
   providers: [
+    AiAttachmentsScheduler,
     AiService,
     StreamAiChatAction,
     GenerateAiGreetingAction,
@@ -85,7 +86,6 @@ import { GeminiFilesClient } from './internal/gemini-files';
     AiCreditsAction,
     AiAttachmentsAction,
     GeminiClient,
-    GeminiFilesClient,
   ],
   // AiCreditsAction: el panel superadmin asigna créditos y lee el consumo.
   exports: [AiService, AiCreditsAction],

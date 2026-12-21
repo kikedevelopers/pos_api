@@ -78,6 +78,9 @@ export function evaluateTransaction(
   }
 }
 
+/** Inicio del motivo cuando se rechaza un pago hecho con un precio anterior. */
+export const PRICE_CHANGED_REASON = 'El precio del plan cambió.';
+
 /**
  * Nuevo período al cargar `days` días.
  *

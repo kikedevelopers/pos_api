@@ -28,6 +28,13 @@ export interface WhatsappAccessToken {
   expires_in: number | null;
 }
 
+export interface WhatsappNameState {
+  /** `name_status` de Meta (APPROVED, PENDING_REVIEW, DECLINED...). */
+  name_status: string | null;
+  /** Estado del cambio de nombre en curso. */
+  new_name_status: string | null;
+}
+
 /** Lo que se pide sincronizar de un número que sigue en la app del teléfono. */
 export type WhatsappSmbSyncType = 'smb_app_state_sync' | 'history';
 
@@ -102,6 +109,27 @@ export class WhatsappGraphClient {
       method: 'POST',
       token,
       json: { messaging_product: 'whatsapp', pin },
+    });
+  }
+
+  /** Estado de aprobación del nombre del número. */
+  async getNameState(phoneNumberId: string, token: string): Promise<WhatsappNameState> {
+    const data = await this.request<{ name_status?: string; new_name_status?: string }>(
+      `/${encodeURIComponent(phoneNumberId)}?fields=name_status,new_name_status`,
+      { method: 'GET', token },
+    );
+    return {
+      name_status: data.name_status ?? null,
+      new_name_status: data.new_name_status ?? null,
+    };
+  }
+
+  /** Fija el PIN de verificación en dos pasos del número. */
+  async setTwoStepPin(phoneNumberId: string, token: string, pin: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(phoneNumberId)}`, {
+      method: 'POST',
+      token,
+      json: { pin },
     });
   }
 

@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { Repository } from 'typeorm';
 
 import { SalesBotConfigService } from '../sales-bot-config.service';
@@ -50,7 +50,26 @@ const makeService = (existing: Partial<SalesBotConfigEntity> | null = null): Har
 
 afterEach(() => jest.restoreAllMocks());
 
+const previous_secret = process.env.AI_KEYS_ENCRYPTION_SECRET;
+beforeEach(() => {
+  process.env.AI_KEYS_ENCRYPTION_SECRET = 'secreto-de-pruebas-suficientemente-largo-123456';
+});
+afterAll(() => {
+  process.env.AI_KEYS_ENCRYPTION_SECRET = previous_secret;
+});
+
 describe('SalesBotConfigService.upsertTelegram', () => {
+  it('sin secreto en el servidor no guarda el token', async () => {
+    process.env.AI_KEYS_ENCRYPTION_SECRET = '';
+    mockGetMeOk('granero_bot');
+    const { service, repo } = makeService();
+
+    await expect(
+      service.upsertTelegram(7, { enabled: true, token: '123:ABC' }),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(repo.save).not.toHaveBeenCalled();
+  });
+
   it('valida el token nuevo con getMe y guarda la identidad del bot', async () => {
     mockGetMeOk('granero_bot');
     const { service, repo } = makeService();

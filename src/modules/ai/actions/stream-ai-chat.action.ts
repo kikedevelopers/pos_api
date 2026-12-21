@@ -197,6 +197,7 @@ export class StreamAiChatAction {
       const result = await this.geminiClient.streamRound(roundBody, {
         model: resolvedModel,
         company_id: companyId,
+        own_account_only: true,
         signal,
         onText: (text) => {
           emittedText += text.length;

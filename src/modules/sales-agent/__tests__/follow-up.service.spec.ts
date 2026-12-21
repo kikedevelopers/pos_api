@@ -80,6 +80,7 @@ interface Harness {
   query: jest.Mock;
   streamRound: jest.Mock;
   isEnabled: jest.Mock;
+  hasOwnAccount: jest.Mock;
   getEntity: jest.Mock;
   getSettings: jest.Mock;
   recordUsage: jest.Mock;
@@ -118,9 +119,11 @@ const makeService = (
       okRound({ message: MESSAGE, recalled_product_ids: [10], suggested_product_ids: [20] }),
     );
   const isEnabled = jest.fn().mockReturnValue(true);
+  const hasOwnAccount = jest.fn().mockResolvedValue(true);
   const gemini = {
     isEnabled,
     isEnabledFor: jest.fn(async () => isEnabled() as boolean),
+    hasOwnAccount,
     streamRound,
     resolveModel: jest.fn().mockReturnValue('gemini-flash-lite-latest'),
   } as unknown as GeminiClient;
@@ -189,6 +192,7 @@ const makeService = (
     query,
     streamRound,
     isEnabled,
+    hasOwnAccount,
     getEntity,
     getSettings,
     recordUsage,
@@ -213,6 +217,19 @@ describe('FollowUpService.availability', () => {
       enabled: false,
       reason: 'agent_not_ready',
     });
+  });
+
+  it('sin cuenta de IA propia: ni disponible ni redacta', async () => {
+    const h = makeService();
+    h.hasOwnAccount.mockResolvedValue(false);
+    await expect(h.service.availability(COMPANY)).resolves.toEqual({
+      enabled: false,
+      reason: 'ai_not_connected',
+    });
+    await expect(h.service.draft(COMPANY, 1)).rejects.toMatchObject({
+      response: { code: 'AI_NOT_CONNECTED' },
+    });
+    expect(h.streamRound).not.toHaveBeenCalled();
   });
 
   it.each([null, { enabled: false }])(

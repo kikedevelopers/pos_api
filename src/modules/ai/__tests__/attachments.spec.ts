@@ -4,6 +4,7 @@ import {
   collectAttachmentIds,
   detectAttachmentMime,
   isAttachmentId,
+  MAX_ATTACHMENT_REQUEST_BYTES,
   MAX_ATTACHMENT_NAME_LENGTH,
   MAX_ATTACHMENTS_PER_REQUEST,
   MAX_ATTACHMENTS_PER_TURN,
@@ -136,7 +137,8 @@ describe('buildAttachmentPartsResolver + buildGeminiRequest', () => {
     id: uuid(1),
     file_name: 'factura.pdf',
     mime_type: 'application/pdf',
-    gemini_file_uri: 'https://generativelanguage.googleapis.com/v1beta/files/abc',
+    size_bytes: 1000,
+    content_base64: 'UERG',
   };
 
   it('pone el archivo ANTES del texto del turno, con su nombre', () => {
@@ -155,11 +157,29 @@ describe('buildAttachmentPartsResolver + buildGeminiRequest', () => {
         role: 'user',
         parts: [
           { text: '[Archivo adjunto: «factura.pdf»]' },
-          { fileData: { mimeType: 'application/pdf', fileUri: invoice.gemini_file_uri } },
+          { inlineData: { mimeType: 'application/pdf', data: invoice.content_base64 } },
           { text: 'Extrae los productos' },
         ],
       },
     ]);
+  });
+
+  it('el cupo de peso deja por fuera los archivos más viejos', () => {
+    const heavy = (n: number): ResolvedAttachment => ({
+      ...invoice,
+      id: uuid(n),
+      size_bytes: MAX_ATTACHMENT_REQUEST_BYTES * 0.6,
+    });
+    const resolver = buildAttachmentPartsResolver(
+      new Map([
+        [uuid(1), heavy(1)],
+        [uuid(2), heavy(2)],
+      ]),
+      new Set([uuid(1), uuid(2)]),
+    );
+    const parts = resolver({ role: 'user', content: 'x', attachment_ids: [uuid(1), uuid(2)] });
+    expect(parts.filter((part) => part.inlineData)).toHaveLength(1);
+    expect(parts[0].text).toMatch(/ya no se te reenvía/);
   });
 
   it('un id vencido o ajeno se presenta como "no disponible", sin URI', () => {
@@ -167,7 +187,7 @@ describe('buildAttachmentPartsResolver + buildGeminiRequest', () => {
     const parts = resolver({ role: 'user', content: 'x', attachment_ids: [uuid(9)] });
     expect(parts).toHaveLength(1);
     expect(parts[0].text).toMatch(/ya no está disponible/);
-    expect(parts[0].fileData).toBeUndefined();
+    expect(parts[0].inlineData).toBeUndefined();
   });
 
   it('un adjunto viejo (fuera de los reenviados) se menciona sin reenviarse', () => {
@@ -202,7 +222,7 @@ describe('buildAttachmentPartsResolver + buildGeminiRequest', () => {
     expect(body.contents).toHaveLength(1);
     const parts = body.contents[0].parts;
     expect(parts[0]).toEqual({ text: 'Hola' });
-    expect(parts[2].fileData?.fileUri).toBe(invoice.gemini_file_uri);
+    expect(parts[2].inlineData?.data).toBe(invoice.content_base64);
     expect(parts[3]).toEqual({ text: 'Mira esto\n\ny dime' });
   });
 

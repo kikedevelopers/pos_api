@@ -59,12 +59,16 @@ import { SuperadminController } from './superadmin.controller';
  *     usa el repo de `User` y un LEFT JOIN manual a `subscriptions`.
  */
 import { AiModule } from '@/modules/ai/ai.module';
+import { PlatformSettingsModule } from '@/modules/platform-settings/platform-settings.module';
+import { SuperadminPlatformSettingsController } from './superadmin-platform-settings.controller';
 
 import { GetAiUsageAction } from './actions/get-ai-usage.action';
 import { SuperadminAiController } from './superadmin-ai.controller';
 
 @Module({
   imports: [
+    // Precios y días de prueba.
+    PlatformSettingsModule,
     // Créditos y consumo de Place.
     AiModule,
     // Interruptor del asistente de ventas (detiene/arranca su bot de Telegram).
@@ -76,7 +80,12 @@ import { SuperadminAiController } from './superadmin-ai.controller';
     CompaniesModule,
     TypeOrmModule.forFeature([Company, User, Subscription]),
   ],
-  controllers: [SuperadminController, SuperadminAiController, MigrateCatalogController],
+  controllers: [
+    SuperadminController,
+    SuperadminAiController,
+    SuperadminPlatformSettingsController,
+    MigrateCatalogController,
+  ],
   providers: [
     SuperadminSignatureGuard,
     GetAiUsageAction,

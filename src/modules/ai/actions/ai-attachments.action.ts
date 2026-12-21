@@ -1,7 +1,5 @@
 import {
   BadRequestException,
-  HttpException,
-  HttpStatus,
   Injectable,
   Logger,
   PayloadTooLargeException,
@@ -17,12 +15,6 @@ import {
   sanitizeAttachmentName,
   type ResolvedAttachment,
 } from '../internal/attachments';
-import {
-  GeminiFilesClient,
-  GeminiFileUploadError,
-  type GeminiUploadedFile,
-} from '../internal/gemini-files';
-
 /** Archivo tal como lo entrega multer (solo lo que usamos). */
 export interface UploadedAttachmentFile {
   originalname?: string;
@@ -30,7 +22,7 @@ export interface UploadedAttachmentFile {
   buffer?: Buffer;
 }
 
-/** Lo que el cliente recibe y guarda en su historial (nunca la URI de Google). */
+/** Lo que el cliente recibe y guarda en su historial (nunca el contenido). */
 export interface AiAttachmentView {
   id: string;
   file_name: string;
@@ -39,55 +31,41 @@ export interface AiAttachmentView {
   expires_at: string;
 }
 
-/** Google borra a las 48 h: el id vence al menos una hora antes. */
-const GOOGLE_EXPIRY_MARGIN_MS = 60 * 60 * 1000;
-
-/**
- * Vencimiento del adjunto: `ATTACHMENT_TTL_HOURS` desde ahora, pero nunca
- * después de una hora antes de que Google borre el archivo.
- */
-export const attachmentExpiry = (now: Date, google_expiration?: string): Date => {
-  const ttl = now.getTime() + ATTACHMENT_TTL_HOURS * 60 * 60 * 1000;
-  const google = google_expiration ? Date.parse(google_expiration) : Number.NaN;
-  if (Number.isNaN(google)) {
-    return new Date(ttl);
-  }
-  return new Date(Math.min(ttl, google - GOOGLE_EXPIRY_MARGIN_MS));
-};
+/** Vencimiento del adjunto: `ATTACHMENT_TTL_HOURS` desde ahora. */
+export const attachmentExpiry = (now: Date): Date =>
+  new Date(now.getTime() + ATTACHMENT_TTL_HOURS * 60 * 60 * 1000);
 
 const INSERT_ATTACHMENT_SQL = `
   INSERT INTO ai_attachments
-    (company_id, user_id, file_name, mime_type, size_bytes, gemini_file_name, gemini_file_uri, expires_at)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    (company_id, user_id, file_name, mime_type, size_bytes, content_base64, expires_at)
+  VALUES ($1, $2, $3, $4, $5, $6, $7)
   RETURNING id::text AS id, expires_at
 `;
 
 /** Adjuntos VIGENTES de ESTE usuario en ESTA company. Nunca los de otro. */
 const RESOLVE_ATTACHMENTS_SQL = `
-  SELECT id::text AS id, file_name, mime_type, gemini_file_uri
+  SELECT id::text AS id, file_name, mime_type, size_bytes, content_base64
     FROM ai_attachments
    WHERE company_id = $1
      AND user_id = $2
      AND id = ANY($3::uuid[])
      AND expires_at > now()
+     AND content_base64 IS NOT NULL
 `;
 
 /** Limpieza oportunista: las filas vencidas ya no sirven para nada. */
 const PURGE_EXPIRED_SQL = `DELETE FROM ai_attachments WHERE company_id = $1 AND expires_at <= now()`;
 
 /**
- * Adjuntos de Place: sube la foto/PDF al Files API de Google UNA vez y guarda
- * a quién pertenece; luego resuelve los ids que manda el chat a sus URIs, solo
- * si son del mismo usuario y company y siguen vigentes.
+ * Adjuntos de Place: guarda la foto/PDF y a quién pertenece; luego resuelve los
+ * ids que manda el chat, solo si son del mismo usuario y company y siguen
+ * vigentes. No llama a ninguna IA.
  */
 @Injectable()
 export class AiAttachmentsAction {
   private readonly logger = new Logger(AiAttachmentsAction.name);
 
-  constructor(
-    private readonly dataSource: DataSource,
-    private readonly geminiFiles: GeminiFilesClient,
-  ) {}
+  constructor(private readonly dataSource: DataSource) {}
 
   async upload(params: {
     company_id: number;
@@ -112,20 +90,7 @@ export class AiAttachmentsAction {
     }
     const file_name = sanitizeAttachmentName(file?.originalname, mime_type);
 
-    let uploaded: GeminiUploadedFile;
-    try {
-      uploaded = await this.geminiFiles.upload({ buffer, mime_type, display_name: file_name });
-    } catch (error) {
-      if (error instanceof GeminiFileUploadError) {
-        throw new HttpException(
-          error.message,
-          error.status === 422 ? HttpStatus.UNPROCESSABLE_ENTITY : HttpStatus.SERVICE_UNAVAILABLE,
-        );
-      }
-      throw error;
-    }
-
-    const expires_at = attachmentExpiry(new Date(), uploaded.expirationTime);
+    const expires_at = attachmentExpiry(new Date());
     const [row] = await this.dataSource.query<Array<{ id: string; expires_at: Date }>>(
       INSERT_ATTACHMENT_SQL,
       [
@@ -134,8 +99,7 @@ export class AiAttachmentsAction {
         file_name,
         mime_type,
         buffer.length,
-        uploaded.name,
-        uploaded.uri,
+        buffer.toString('base64'),
         expires_at,
       ],
     );

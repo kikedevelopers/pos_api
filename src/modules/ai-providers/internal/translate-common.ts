@@ -19,11 +19,18 @@ export const CALL_ID_KEY = 'provider_call_id';
 /** Tokens mínimos para modelos que razonan antes de responder. */
 export const MIN_REASONING_OUTPUT_TOKENS = 4096;
 
-/** ¿El body trae archivos o audio? Eso solo lo sabe leer Gemini (Files API). */
-export const hasGoogleOnlyParts = (body: GeminiRequestBody): boolean =>
-  body.contents.some((content) =>
-    content.parts.some((part) => part.fileData !== undefined || part.inlineData !== undefined),
-  );
+/** Foto que leen OpenAI y Claude (HEIC/HEIF solo lo lee Gemini). */
+export const PORTABLE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+/** Aviso al modelo cuando el archivo no lo puede abrir su proveedor. */
+export const UNREADABLE_FILE_NOTE =
+  '[Este formato de archivo no se puede leer con la IA conectada. Pide al usuario una foto JPG o PNG, o un PDF.]';
+
+/** ¿La petición lleva una nota de voz? */
+export const audioPartOf = (body: GeminiRequestBody): { mimeType: string; data: string } | null =>
+  body.contents
+    .flatMap((content) => content.parts)
+    .find((part) => part.inlineData?.mimeType.startsWith('audio/'))?.inlineData ?? null;
 
 export const systemTextOf = (body: GeminiRequestBody): string =>
   (body.systemInstruction?.parts ?? [])

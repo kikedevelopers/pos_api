@@ -10,7 +10,7 @@ import { SellerSessionStore } from '../../internal/session-store';
 import type { ClosedOrder } from '../../internal/types';
 import { AUDIO_NOT_UNDERSTOOD_REPLY, SalesAgentService } from '../../seller-agent.service';
 import { FollowUpService } from '../../follow-up.service';
-import { VOICE_NOTE_PLACEHOLDER } from '../whatsapp-web/whatsapp-web-relay.service';
+import { VOICE_NOTE_PLACEHOLDER } from '../../internal/voice-note';
 import { WhatsappOutboundService } from './whatsapp-outbound.service';
 import { resolveWhatsappToken } from './whatsapp-token';
 import { WhatsappWindowService } from './whatsapp-window.service';
@@ -216,7 +216,10 @@ export class WhatsappHandlerService {
 
     const sessionKey = SellerSessionStore.key(companyId, CHANNEL, message.from);
     const today = todayUtcDate();
-    const paused = await this.takeovers.isPaused(companyId, CHANNEL, message.from);
+    // Callado en este chat: lo tomó una persona, o el negocio no tiene IA propia.
+    const paused =
+      (await this.takeovers.isPaused(companyId, CHANNEL, message.from)) ||
+      !(await this.agent.hasOwnAi(companyId));
     let text = message.text;
     // En silencio o con una persona al mando no se gasta en transcribir.
     if (message.audio && !paused && !(await this.agent.isMuted(sessionKey))) {

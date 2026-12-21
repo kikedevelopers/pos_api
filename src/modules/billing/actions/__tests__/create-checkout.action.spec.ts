@@ -36,6 +36,9 @@ function build(
     /** La fila tal como se lee BAJO BLOQUEO (por defecto, la misma). */
     locked?: object;
     configured?: boolean;
+    monthly_price_cop?: number;
+    /** Planes de períodos pagados que aún no empiezan. */
+    upcoming?: SubscriptionPlan[];
   } = {},
 ) {
   const config = resolveBillingConfig(
@@ -58,6 +61,7 @@ function build(
   };
   const manager = {
     getRepository: () => ({
+      find: jest.fn().mockResolvedValue((opts.upcoming ?? []).map((plan) => ({ plan }))),
       createQueryBuilder: () => ({
         setLock: function () {
           return this;
@@ -75,15 +79,25 @@ function build(
       Promise.resolve({ id: '9', created_at: new Date(), ...data }),
     ),
   };
-  const dataSource = { transaction: jest.fn((fn: (m: typeof manager) => unknown) => fn(manager)) };
+  const dataSource = {
+    manager,
+    transaction: jest.fn((fn: (m: typeof manager) => unknown) => fn(manager)),
+  };
   const repo = { findOne: jest.fn().mockResolvedValue(opts.reusable ?? null) };
+  const platformSettings = {
+    getCurrent: jest.fn().mockResolvedValue({
+      monthly_price_cop: opts.monthly_price_cop ?? 50_000,
+      annual_price_cop: 400_000,
+    }),
+  };
   const action = new CreateCheckoutAction(
     wompi as never,
     subscriptionsService as never,
+    platformSettings as never,
     dataSource as never,
     repo as never,
   );
-  return { action, wompi, manager, repo, dataSource };
+  return { action, wompi, manager, repo, dataSource, platformSettings };
 }
 
 describe('CreateCheckoutAction', () => {
@@ -111,6 +125,30 @@ describe('CreateCheckoutAction', () => {
       status: 'pending',
       checkout_url: 'https://checkout.wompi.co/l/LINK1',
     });
+  });
+
+  it('tras subir el precio cobra el nuevo y no reutiliza el link del precio viejo', async () => {
+    const { action, wompi, repo } = build({ monthly_price_cop: 60_000 });
+    const result = await action.execute(OWNER, COMPANY, 'monthly');
+
+    expect(repo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ amount_in_cents: '6000000' }),
+      }),
+    );
+    expect(wompi.createPaymentLink).toHaveBeenCalledWith(
+      expect.objectContaining({ amount_in_cents: 6_000_000 }),
+    );
+    expect(result).toMatchObject({ amount_in_cents: 6_000_000, days_granted: 30 });
+  });
+
+  it('si el precio no está disponible no abre ningún cobro', async () => {
+    const { action, wompi, platformSettings } = build();
+    platformSettings.getCurrent.mockRejectedValue(new ServiceUnavailableException());
+    await expect(action.execute(OWNER, COMPANY, 'monthly')).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(wompi.createPaymentLink).not.toHaveBeenCalled();
   });
 
   it('reutiliza el link pendiente del mismo plan (varios clics ≠ varios cobros)', async () => {
@@ -192,7 +230,7 @@ describe('CreateCheckoutAction · control de plan', () => {
     const { action, wompi, repo, dataSource } = build({ sub: annualWith(400) });
 
     const error = (await action
-      .execute(OWNER, COMPANY, 'annual')
+      .execute(OWNER, COMPANY, 'monthly')
       .catch((e: unknown) => e)) as ConflictException;
 
     expect(error).toBeInstanceOf(ConflictException);
@@ -218,7 +256,7 @@ describe('CreateCheckoutAction · control de plan', () => {
     expect(wompi.createPaymentLink).not.toHaveBeenCalled();
   });
 
-  it('en el último mes, pagar OTRO plan es la renovación: queda programado y la suscripción sigue activa', async () => {
+  it('en el último mes se puede pagar OTRO plan; un link sin pagar no cambia nada', async () => {
     const { action, wompi, manager } = build({ sub: annualWith(10) });
 
     const result = await action.execute(OWNER, COMPANY, 'monthly');
@@ -226,15 +264,7 @@ describe('CreateCheckoutAction · control de plan', () => {
     expect(wompi.createPaymentLink).toHaveBeenCalledWith(
       expect.objectContaining({ amount_in_cents: 5_000_000 }),
     );
-    expect(manager.update).toHaveBeenCalledWith(
-      expect.anything(),
-      '1',
-      expect.objectContaining({
-        status: SubscriptionStatus.ACTIVE,
-        requested_plan: null,
-        scheduled_plan: SubscriptionPlan.MONTHLY,
-      }),
-    );
+    expect(manager.update).not.toHaveBeenCalled();
     expect(result).toMatchObject({ plan: 'monthly', days_granted: 30, status: 'pending' });
   });
 
@@ -250,7 +280,7 @@ describe('CreateCheckoutAction · control de plan', () => {
   it('si al bloquear la fila la ventana ya se cerró (otro pago se aplicó) → 409 y no se registra el pago', async () => {
     const { action, manager } = build({ sub: annualWith(10), locked: annualWith(40) });
 
-    await expect(action.execute(OWNER, COMPANY, 'annual')).rejects.toBeInstanceOf(
+    await expect(action.execute(OWNER, COMPANY, 'monthly')).rejects.toBeInstanceOf(
       ConflictException,
     );
     expect(manager.save).not.toHaveBeenCalled();
@@ -269,6 +299,65 @@ describe('CreateCheckoutAction · control de plan', () => {
         status: SubscriptionStatus.PAYMENT_PENDING,
         requested_plan: SubscriptionPlan.MONTHLY,
       }),
+    );
+  });
+
+  it.each([1, 2, 5])('compra %i año(s) más aunque el plan siga vigente', async (quantity) => {
+    const { action, wompi } = build({ sub: annualWith(376) });
+
+    const result = await action.execute(OWNER, COMPANY, 'annual', quantity);
+
+    expect(wompi.createPaymentLink).toHaveBeenCalledWith(
+      expect.objectContaining({ amount_in_cents: 40_000_000 * quantity }),
+    );
+    expect(result.days_granted).toBe(365 * quantity);
+  });
+
+  it.each([
+    ['annual', 6],
+    ['annual', 0],
+    ['annual', -1],
+    ['annual', 1.5],
+    ['monthly', 13],
+  ])('cantidad inválida (%s x%s) → 400 sin abrir cobro', async (plan, quantity) => {
+    const { action, wompi } = build({ sub: annualWith(376) });
+
+    await expect(action.execute(OWNER, COMPANY, plan, quantity)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(wompi.createPaymentLink).not.toHaveBeenCalled();
+  });
+
+  it('con un cambio ya pagado no se puede volver al plan anterior', async () => {
+    const { action, wompi } = build({ sub: annualWith(200), upcoming: [SubscriptionPlan.MONTHLY] });
+
+    const error = (await action
+      .execute(OWNER, COMPANY, 'annual')
+      .catch((e: unknown) => e)) as ConflictException;
+
+    expect((error.getResponse() as { payload: { code: string } }).payload.code).toBe(
+      'PLAN_CHANGE_LOCKED',
+    );
+    expect(wompi.createPaymentLink).not.toHaveBeenCalled();
+  });
+
+  it('con un cambio ya pagado sí se compra más tiempo del plan elegido', async () => {
+    const { action } = build({ sub: annualWith(200), upcoming: [SubscriptionPlan.MONTHLY] });
+
+    await expect(action.execute(OWNER, COMPANY, 'monthly', 3)).resolves.toMatchObject({
+      days_granted: 90,
+    });
+  });
+
+  it('con un cambio programado sin pagar, fuera de la ventana no se cobra ni uno ni otro', async () => {
+    const sub = { ...annualWith(200), scheduled_plan: SubscriptionPlan.MONTHLY };
+    const { action } = build({ sub });
+
+    await expect(action.execute(OWNER, COMPANY, 'annual')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    await expect(action.execute(OWNER, COMPANY, 'monthly')).rejects.toBeInstanceOf(
+      ConflictException,
     );
   });
 });

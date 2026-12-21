@@ -172,7 +172,11 @@ export class TelegramBotWorker {
     }
     // Una persona tiene este chat: el agente no responde, pero el mensaje queda
     // en el historial y en su memoria (para retomar con contexto).
-    if (await takeovers.isPaused(companyId, CHANNEL, conversationId)) {
+    // Sin IA propia el negocio tampoco responde: el mensaje solo se registra.
+    if (
+      (await takeovers.isPaused(companyId, CHANNEL, conversationId)) ||
+      !(await this.params.agent.hasOwnAi(companyId))
+    ) {
       if (update.text.length > 0) {
         await this.log(update, conversationId, 'customer', update.text);
         const sessionKey = SellerSessionStore.key(companyId, CHANNEL, conversationId);

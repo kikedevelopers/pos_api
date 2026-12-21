@@ -1,5 +1,6 @@
 import {
   parseWhatsappEchoes,
+  parseWhatsappNameDecisions,
   parseWhatsappWebhook,
 } from '../channels/whatsapp/whatsapp-webhook.parser';
 
@@ -247,5 +248,48 @@ describe('parseWhatsappWebhook: lo que llega al sincronizar no se contesta', () 
 
   it('sigue leyendo los mensajes nuevos', () => {
     expect(parseWhatsappWebhook(event('messages', { messages: oldMessages }))).toHaveLength(2);
+  });
+});
+
+describe('parseWhatsappNameDecisions', () => {
+  const body = (value: object, field = 'phone_number_name_update', id: unknown = 'waba-9') => ({
+    entry: [{ id, changes: [{ field, value }] }],
+  });
+
+  it('lee una aprobación con la cuenta que la recibió', () => {
+    expect(
+      parseWhatsappNameDecisions(body({ decision: 'APPROVED', display_phone_number: '1555' })),
+    ).toEqual([{ wabaId: 'waba-9', decision: 'APPROVED' }]);
+  });
+
+  it('lee un rechazo, sin importar mayúsculas', () => {
+    expect(parseWhatsappNameDecisions(body({ decision: 'rejected' }))).toEqual([
+      { wabaId: 'waba-9', decision: 'REJECTED' },
+    ]);
+  });
+
+  it.each([{ decision: 'DEFERRED' }, {}, { decision: null }])(
+    'cualquier otra resolución (%p) no es ni aprobación ni rechazo',
+    (value) => {
+      expect(parseWhatsappNameDecisions(body(value))).toEqual([
+        { wabaId: 'waba-9', decision: 'OTHER' },
+      ]);
+    },
+  );
+
+  it('ignora otros campos del webhook', () => {
+    expect(parseWhatsappNameDecisions(body({ decision: 'APPROVED' }, 'messages'))).toEqual([]);
+  });
+
+  it.each([undefined, null, 'x', 5, {}, { entry: 'x' }, { entry: [null] }, { entry: [{}] }])(
+    'un cuerpo raro (%p) devuelve lista vacía sin lanzar',
+    (raw) => {
+      expect(parseWhatsappNameDecisions(raw)).toEqual([]);
+    },
+  );
+
+  it('sin id de cuenta no hay a quién aplicarlo', () => {
+    expect(parseWhatsappNameDecisions(body({ decision: 'APPROVED' }, undefined, ''))).toEqual([]);
+    expect(parseWhatsappNameDecisions(body({ decision: 'APPROVED' }, undefined, 5))).toEqual([]);
   });
 });

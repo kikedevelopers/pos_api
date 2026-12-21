@@ -2,6 +2,7 @@ import Big from 'big.js';
 import type { DataSource } from 'typeorm';
 
 import { BulkProcessProductsAction } from '@/modules/products/actions/bulk-process-products.action';
+import type { ProductImagesService } from '@/modules/product-images/product-images.service';
 import { UpdateProductAction } from '@/modules/products/actions/update-product.action';
 
 import {
@@ -49,7 +50,9 @@ describe('Parent → children cost propagation (e2e, pos_db)', () => {
     }
     companyId = await createDisposableCompany(ds, COMPANY_NAME);
     formAction = new UpdateProductAction(ds);
-    bulkAction = new BulkProcessProductsAction(ds);
+    bulkAction = new BulkProcessProductsAction(ds, {
+      removeImages: async () => 0,
+    } as unknown as ProductImagesService);
   });
 
   afterAll(async () => {

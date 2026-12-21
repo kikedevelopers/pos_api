@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
@@ -10,6 +15,8 @@ import {
   type SalesBotChannel,
   type SalesBotPersonality,
 } from './entities/sales-bot-config.entity';
+
+import { isUsableSecret } from '../ai-providers/internal/secret-box';
 
 /** Vista PÚBLICA de la config: lo que el cliente puede ver (sin el token). */
 export interface SalesBotPublicConfig {
@@ -158,6 +165,11 @@ export class SalesBotConfigService {
       if (!identity) {
         throw new BadRequestException(
           'El token de Telegram no es válido o Telegram no responde. Revísalo e inténtalo de nuevo.',
+        );
+      }
+      if (!isUsableSecret(process.env.AI_KEYS_ENCRYPTION_SECRET?.trim())) {
+        throw new ServiceUnavailableException(
+          'El servidor aún no está listo para guardar el token. Contacta a soporte.',
         );
       }
       entity.telegram_token = newToken;

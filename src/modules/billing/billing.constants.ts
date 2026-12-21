@@ -1,16 +1,14 @@
 import { SubscriptionPlan } from '@/modules/subscriptions/entities/subscription.entity';
 
 /**
- * Lo que se cobra por cada plan y cuántos días compra.
- *
- * El precio vive en el SERVIDOR: el cliente solo dice "quiero el anual" y el
- * monto sale de aquí. Si el monto viniera del navegador, cualquiera podría
- * pagar $1 por un año. Espejo de `placepos_lp/src/lib/data/pricing.ts`, que
- * solo lo MUESTRA (hay un test que vigila que no se desincronicen los precios
- * publicados con los cobrados).
+ * Lo que compra cada plan. El PRECIO vive en el servidor (`platform_settings`,
+ * ajustable desde kdevs-admin): el cliente solo dice "quiero el anual". Si el
+ * monto viniera del navegador, cualquiera podría pagar $1 por un año.
  */
+export type PayablePlan = SubscriptionPlan.MONTHLY | SubscriptionPlan.ANNUAL;
+
 export interface PaidPlanTerms {
-  plan: SubscriptionPlan.MONTHLY | SubscriptionPlan.ANNUAL;
+  plan: PayablePlan;
   name: string;
   /** Pesos colombianos. */
   price_cop: number;
@@ -19,29 +17,38 @@ export interface PaidPlanTerms {
   days: number;
 }
 
-export const PAID_PLAN_TERMS: Record<PaidPlanTerms['plan'], PaidPlanTerms> = {
-  [SubscriptionPlan.MONTHLY]: {
-    plan: SubscriptionPlan.MONTHLY,
-    name: 'Mensual',
-    price_cop: 50_000,
-    amount_in_cents: 5_000_000,
-    days: 30,
-  },
-  [SubscriptionPlan.ANNUAL]: {
-    plan: SubscriptionPlan.ANNUAL,
-    name: 'Anual',
-    price_cop: 400_000,
-    amount_in_cents: 40_000_000,
-    days: 365,
-  },
-};
+export const PAID_PLANS: Record<PayablePlan, { name: string; days: number; max_quantity: number }> =
+  {
+    // `max_quantity`: períodos que se pueden pagar de una vez.
+    [SubscriptionPlan.MONTHLY]: { name: 'Mensual', days: 30, max_quantity: 12 },
+    [SubscriptionPlan.ANNUAL]: { name: 'Anual', days: 365, max_quantity: 5 },
+  };
 
-/** Términos del plan, o `null` si no se cobra (`free`) o no existe. */
-export function termsForPlan(plan: string): PaidPlanTerms | null {
-  // `hasOwn`: `'__proto__'` o `'toString'` no son planes, aunque existan en el objeto.
-  return Object.prototype.hasOwnProperty.call(PAID_PLAN_TERMS, plan)
-    ? (PAID_PLAN_TERMS as Record<string, PaidPlanTerms>)[plan]
-    : null;
+/** ¿Es un plan que se cobra? `'__proto__'` o `'toString'` no lo son. */
+export function isPayablePlan(plan: string): plan is PayablePlan {
+  return Object.prototype.hasOwnProperty.call(PAID_PLANS, plan);
+}
+
+/**
+ * Lo que se cobra por `quantity` períodos con los precios vigentes, o `null` si
+ * el plan no se cobra o la cantidad no es válida.
+ */
+export function termsForPlan(
+  plan: string,
+  prices: { monthly_price_cop: number; annual_price_cop: number },
+  quantity = 1,
+): PaidPlanTerms | null {
+  if (!isPayablePlan(plan)) {
+    return null;
+  }
+  const { name, days, max_quantity } = PAID_PLANS[plan];
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > max_quantity) {
+    return null;
+  }
+  const unit =
+    plan === SubscriptionPlan.ANNUAL ? prices.annual_price_cop : prices.monthly_price_cop;
+  const price_cop = unit * quantity;
+  return { plan, name, price_cop, amount_in_cents: price_cop * 100, days: days * quantity };
 }
 
 export const BILLING_CURRENCY = 'COP';

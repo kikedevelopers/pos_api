@@ -6,9 +6,11 @@ import {
   Subscription,
   SubscriptionStatus,
 } from '@/modules/subscriptions/entities/subscription.entity';
+import { PlatformSettingsService } from '@/modules/platform-settings/platform-settings.service';
 import { planSwitchesNow } from '@/modules/subscriptions/internal/plan-policy';
 
 import { BillingAlertsService, type BillingAlert } from '../billing-alerts.service';
+import { PAID_PLANS, termsForPlan } from '../billing.constants';
 import {
   SubscriptionPayment,
   SubscriptionPaymentStatus,
@@ -17,6 +19,7 @@ import {
   computeExtension,
   describeRejection,
   evaluateTransaction,
+  PRICE_CHANGED_REASON,
   type TransactionOutcome,
 } from '../internal/payment-outcome';
 import { WompiClient } from '../wompi/wompi.client';
@@ -64,6 +67,7 @@ export class ApplyWompiTransactionAction {
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(SubscriptionPayment)
     private readonly paymentsRepo: Repository<SubscriptionPayment>,
+    private readonly platformSettings: PlatformSettingsService,
   ) {}
 
   /** Verifica `transactionId` contra Wompi y lo aplica al pago de su link. */
@@ -163,7 +167,13 @@ export class ApplyWompiTransactionAction {
       );
     }
 
-    const outcome = evaluateTransaction(payment, transaction);
+    let outcome = evaluateTransaction(payment, transaction);
+    if (outcome.kind === 'approve' && !payment.applied_at) {
+      const reason = await this.stalePriceReason(manager, payment, transaction);
+      if (reason) {
+        outcome = { kind: 'needs_review', reason };
+      }
+    }
     const now = new Date();
 
     // Ya aplicado: no se suma nada. Un SEGUNDO aprobado en un link de un solo
@@ -208,7 +218,7 @@ export class ApplyWompiTransactionAction {
       payment.failure_reason = outcome.reason;
       await manager.save(SubscriptionPayment, payment);
       pendingAlerts.push({
-        title: 'Pago APROBADO que no cuadra: NO se cargaron días',
+        title: 'Pago APROBADO que no cuadra: NO se cargaron días (devolver o cargar a mano)',
         details: {
           pago: payment.id,
           referencia: payment.reference,
@@ -272,6 +282,14 @@ export class ApplyWompiTransactionAction {
       paid_plan: payment.plan,
     });
 
+    // Comprar más tiempo del plan actual no borra el cambio de plan ya hecho.
+    const keptChange =
+      !extension.was_expired &&
+      subscription.scheduled_plan &&
+      subscription.scheduled_plan !== payment.plan
+        ? subscription.scheduled_plan
+        : null;
+
     await manager.update(Subscription, subscription.id, {
       expires_at: extension.period_ends_at,
       started_at: extension.was_expired ? now : subscription.started_at,
@@ -281,8 +299,8 @@ export class ApplyWompiTransactionAction {
       // del siguiente período).
       requested_plan: null,
       plan_requested_at: null,
-      scheduled_plan: null,
-      plan_scheduled_at: null,
+      scheduled_plan: keptChange,
+      plan_scheduled_at: keptChange ? subscription.plan_scheduled_at : null,
     });
 
     payment.status = SubscriptionPaymentStatus.APPROVED;
@@ -304,6 +322,34 @@ export class ApplyWompiTransactionAction {
       source,
     });
     return { payment, outcome: 'approve' };
+  }
+
+  /**
+   * El monto debe ser el precio que regía cuando el cliente pagó. Un enlace
+   * creado antes de un cambio de precio y pagado después se rechaza; uno pagado
+   * antes del cambio y confirmado tarde (PSE, webhook perdido) se respeta.
+   */
+  private async stalePriceReason(
+    manager: EntityManager,
+    payment: SubscriptionPayment,
+    transaction: WompiTransaction,
+  ): Promise<string | null> {
+    // Sin fecha de Wompi se compara con el precio de ahora: lo dudoso va a revisión.
+    const paidAt = new Date(transaction.created_at ?? transaction.finalized_at ?? Date.now());
+    const prices = await this.platformSettings.getValuesAt(
+      Number.isNaN(paidAt.getTime()) ? new Date() : paidAt,
+      manager,
+    );
+    // Los períodos comprados salen de los días que el pago concede.
+    const plan_days = PAID_PLANS[payment.plan as keyof typeof PAID_PLANS]?.days;
+    const expected = termsForPlan(
+      payment.plan,
+      prices,
+      payment.days_granted / (plan_days ?? 1),
+    )?.amount_in_cents;
+    return expected === Number(payment.amount_in_cents)
+      ? null
+      : `${PRICE_CHANGED_REASON} Se pagó ${Number(payment.amount_in_cents) / 100} y el plan valía ${(expected ?? 0) / 100} (COP).`;
   }
 
   private recordProviderFields(payment: SubscriptionPayment, transaction: WompiTransaction): void {

@@ -1,12 +1,20 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 
+import { PRICE_CHANGED_REASON } from '../internal/payment-outcome';
 import type { SubscriptionPayment } from '../entities/subscription-payment.entity';
 
 export class CreateCheckoutDto {
   @ApiProperty({ enum: ['monthly', 'annual'] })
   @IsIn(['monthly', 'annual'])
   plan!: 'monthly' | 'annual';
+
+  @ApiPropertyOptional({ description: 'Períodos a pagar (meses o años).', default: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(12)
+  quantity?: number;
 }
 
 export class ConfirmPaymentDto {
@@ -67,6 +75,9 @@ export class PaymentResponseDto {
   @ApiPropertyOptional({ nullable: true })
   period_ends_at!: string | null;
 
+  @ApiProperty({ description: 'Se rechazó porque se pagó con un precio anterior.' })
+  price_changed!: boolean;
+
   @ApiProperty()
   created_at!: string;
 }
@@ -85,6 +96,7 @@ export function toPaymentResponseDto(payment: SubscriptionPayment): PaymentRespo
     payment_method_type: payment.payment_method_type ?? null,
     failure_reason: payment.failure_reason ?? null,
     applied_at: payment.applied_at?.toISOString() ?? null,
+    price_changed: payment.failure_reason?.startsWith(PRICE_CHANGED_REASON) ?? false,
     period_starts_at: payment.period_starts_at?.toISOString() ?? null,
     period_ends_at: payment.period_ends_at?.toISOString() ?? null,
     created_at: payment.created_at.toISOString(),

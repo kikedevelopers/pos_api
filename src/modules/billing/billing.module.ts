@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { Subscription } from '@/modules/subscriptions/entities/subscription.entity';
+import { PlatformSettingsModule } from '@/modules/platform-settings/platform-settings.module';
 import { SubscriptionsModule } from '@/modules/subscriptions/subscriptions.module';
 
 import { ApplyWompiTransactionAction } from './actions/apply-wompi-transaction.action';
@@ -21,7 +22,11 @@ import { WompiClient } from './wompi/wompi.client';
  * lo demás (checkout, webhook, regreso, barrido) termina ahí.
  */
 @Module({
-  imports: [TypeOrmModule.forFeature([SubscriptionPayment, Subscription]), SubscriptionsModule],
+  imports: [
+    TypeOrmModule.forFeature([SubscriptionPayment, Subscription]),
+    SubscriptionsModule,
+    PlatformSettingsModule,
+  ],
   controllers: [PortalPaymentsController, WompiWebhookController],
   providers: [
     WompiClient,

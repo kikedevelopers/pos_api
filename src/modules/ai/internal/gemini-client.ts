@@ -11,7 +11,6 @@ import type {
   ProviderRunner,
   TenantAiCredentials,
 } from '@/modules/ai-providers/internal/provider-runner';
-import { hasGoogleOnlyParts } from '@/modules/ai-providers/internal/translate-common';
 
 import {
   describeHttpFailure,
@@ -63,7 +62,16 @@ export interface GeminiRoundOptions {
    * PlacePOS, exactamente como siempre.
    */
   company_id?: number;
+  /**
+   * Chat de Place y agente de ventas: la ronda SOLO puede ir con la cuenta del
+   * negocio. Sin ella no se llama a ninguna IA (nunca se gasta la de PlacePOS).
+   */
+  own_account_only?: boolean;
 }
+
+/** Mensaje cuando una función exige la cuenta propia y no la hay. */
+export const OWN_AI_REQUIRED_ERROR =
+  'Conecta tu cuenta de IA en Configuraciones → Inteligencia artificial.';
 
 /** Ronda de Gemini con el status HTTP del fallo, si lo hubo. */
 interface GeminiRawRound {
@@ -103,16 +111,14 @@ export class GeminiClient {
     return (await this.connections?.usesOwnAccount(company_id)) ?? false;
   }
 
-  /**
-   * Cuenta propia del negocio para ESTA ronda, o `null` (= IA de PlacePOS).
-   * Los archivos y audios siempre van por la IA de PlacePOS: viven en el Files
-   * API de Google de la plataforma y solo Gemini los sabe leer.
-   */
-  private async tenantFor(
-    company_id: number | undefined,
-    body: GeminiRequestBody,
-  ): Promise<TenantAiCredentials | null> {
-    if (!company_id || !this.connections || hasGoogleOnlyParts(body)) {
+  /** `true` si el negocio conectó su propia cuenta de IA y está activa. */
+  async hasOwnAccount(company_id: number): Promise<boolean> {
+    return (await this.connections?.usesOwnAccount(company_id)) ?? false;
+  }
+
+  /** Cuenta propia del negocio para ESTA ronda, o `null`. */
+  private async tenantFor(company_id: number | undefined): Promise<TenantAiCredentials | null> {
+    if (!company_id || !this.connections) {
       return null;
     }
     return this.connections.resolve(company_id);
@@ -139,8 +145,11 @@ export class GeminiClient {
     body: GeminiRequestBody,
     options: GeminiRoundOptions,
   ): Promise<GeminiRoundResult> {
-    const tenant = await this.tenantFor(options.company_id, body);
+    const tenant = await this.tenantFor(options.company_id);
     if (!tenant) {
+      if (options.own_account_only) {
+        return { text: '', parts: [], functionCalls: [], error: OWN_AI_REQUIRED_ERROR };
+      }
       return (await this.geminiRound(body, options, this.config.apiKey)).result;
     }
     return this.tenantRound(tenant, body, options);
@@ -182,7 +191,7 @@ export class GeminiClient {
       result = outcome.result;
       failure = outcome.failure;
     } else {
-      return (await this.geminiRound(body, options, this.config.apiKey)).result;
+      return { text: '', parts: [], functionCalls: [], error: 'Proveedor de IA no disponible.' };
     }
 
     if (failure) {

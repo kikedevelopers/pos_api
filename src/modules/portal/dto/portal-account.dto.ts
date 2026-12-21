@@ -35,6 +35,12 @@ export class PortalCompanyDto {
   @ApiPropertyOptional({ example: '+57 311 7323107', nullable: true })
   phone_number!: string | null;
 
+  @ApiPropertyOptional({ nullable: true })
+  email!: string | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  address!: string | null;
+
   @ApiProperty({ example: '2026-01-01T00:00:00.000Z' })
   created_at!: string;
 
@@ -84,4 +90,10 @@ export class PortalAccountResponseDto {
     description: 'Siguiente período ya pagado que aún no empieza. `null` si no hay.',
   })
   upcoming_period!: PortalUpcomingPeriodDto | null;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Cambio de plan ya en camino. Mientras exista no se puede hacer otro.',
+  })
+  pending_change!: { plan: SubscriptionPlan; paid: boolean } | null;
 }

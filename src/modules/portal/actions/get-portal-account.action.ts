@@ -7,6 +7,7 @@ import {
   SubscriptionPayment,
   SubscriptionPaymentStatus,
 } from '@/modules/billing/entities/subscription-payment.entity';
+import { findPendingChange } from '@/modules/billing/internal/find-pending-change';
 import { CompanyMember } from '@/modules/companies/entities/company-member.entity';
 import { Company } from '@/modules/companies/entities/company.entity';
 import { toSubscriptionResponseDto } from '@/modules/subscriptions/dto/subscription-response.dto';
@@ -83,6 +84,8 @@ export class GetPortalAccountAction {
         name: company.name,
         document_number: company.document_number ?? null,
         phone_number: company.phone_number ?? null,
+        email: company.email ?? null,
+        address: company.address ?? null,
         created_at: company.created_at.toISOString(),
         branches_count: branchesCount,
       },
@@ -90,6 +93,9 @@ export class GetPortalAccountAction {
       // pinta como "no pudimos leer tu suscripción" en vez de reventar.
       subscription: subscription ? toSubscriptionResponseDto(subscription, now) : null,
       upcoming_period: toUpcomingPeriod(upcoming),
+      pending_change: subscription
+        ? await findPendingChange(this.paymentsRepo.manager, subscription, now)
+        : null,
     };
   }
 }

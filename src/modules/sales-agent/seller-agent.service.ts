@@ -175,6 +175,14 @@ export class SalesAgentService {
   }
 
   /**
+   * El agente de ventas SOLO atiende con la cuenta de IA propia del negocio
+   * (Configuraciones → Inteligencia artificial).
+   */
+  hasOwnAi(companyId: number): Promise<boolean> {
+    return this.gemini.hasOwnAccount(companyId);
+  }
+
+  /**
    * Atiende un mensaje del cliente. `turns` ya incluye el mensaje nuevo al final.
    * Nunca lanza: cualquier fallo se traduce en una respuesta cordial para no
    * dejar al cliente en visto.
@@ -184,8 +192,9 @@ export class SalesAgentService {
     turns: ChatTurn[],
     options: SellerMessageOptions = {},
   ): Promise<SellerReply> {
-    if (!(await this.gemini.isEnabledFor(context.companyId))) {
-      return { reply: FALLBACK_REPLY, orders: [] };
+    // Sin IA propia no responde: el mensaje queda en Agente → Chats.
+    if (!(await this.hasOwnAi(context.companyId))) {
+      return { reply: '', orders: [], silent: true };
     }
 
     try {
@@ -229,7 +238,7 @@ export class SalesAgentService {
   async transcribeAudio(audio: SellerAudioInput): Promise<string | null> {
     const data = audio.data?.trim() ?? '';
     const mimeType = audio.mime_type?.split(';')[0]?.trim().toLowerCase() ?? '';
-    if (!this.gemini.isEnabled() || !data || !mimeType.startsWith('audio/')) {
+    if (!data || !mimeType.startsWith('audio/')) {
       return null;
     }
     if (data.length > MAX_AUDIO_BASE64_LENGTH) {
@@ -595,6 +604,7 @@ export class SalesAgentService {
           onText: () => undefined,
           signal: roundSignal,
           company_id: companyId,
+          own_account_only: true,
         });
       } finally {
         clearTimeout(handle);

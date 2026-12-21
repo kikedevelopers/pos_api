@@ -110,6 +110,7 @@ export class GenerateAiGreetingAction {
         // El saludo no se transmite token a token: se entrega entero.
         onText: () => undefined,
         company_id: who.companyId,
+        own_account_only: true,
       });
       // El saludo también consume tokens: va al registro de consumo.
       await this.credits.recordUsage({

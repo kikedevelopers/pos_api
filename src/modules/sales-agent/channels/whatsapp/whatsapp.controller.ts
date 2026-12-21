@@ -23,9 +23,14 @@ import { RawResponse } from '@/common/decorators/raw-response.decorator';
 import { SkipActiveCompanyCheck } from '@/common/decorators/skip-active-company-check.decorator';
 import { SkipSubscriptionCheck } from '@/modules/subscriptions/skip-subscription-check.decorator';
 
+import { WhatsappConnectionService } from './whatsapp-connection.service';
 import { WhatsappHandlerService } from './whatsapp-handler.service';
 import { verifyWhatsappSignature } from './whatsapp-signature';
-import { parseWhatsappEchoes, parseWhatsappWebhook } from './whatsapp-webhook.parser';
+import {
+  parseWhatsappEchoes,
+  parseWhatsappNameDecisions,
+  parseWhatsappWebhook,
+} from './whatsapp-webhook.parser';
 import { WhatsappWindowService } from './whatsapp-window.service';
 
 /**
@@ -51,6 +56,7 @@ export class WhatsappWebhookController {
     private readonly handler: WhatsappHandlerService,
     private readonly configService: ConfigService,
     private readonly windows: WhatsappWindowService,
+    private readonly connection: WhatsappConnectionService,
   ) {}
 
   private get config(): WhatsappConfig {
@@ -94,6 +100,9 @@ export class WhatsappWebhookController {
     const echoes = parseWhatsappEchoes(body);
     if (echoes.length > 0) {
       void this.handler.processEchoes(echoes);
+    }
+    for (const decision of parseWhatsappNameDecisions(body)) {
+      void this.connection.handleNameDecision(decision);
     }
     return { received: true };
   }

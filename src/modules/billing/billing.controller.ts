@@ -71,7 +71,7 @@ export class PortalPaymentsController {
     @CurrentCompany() companyId: number,
     @Body() dto: CreateCheckoutDto,
   ): Promise<PaymentResponseDto> {
-    return this.createCheckoutAction.execute(user.user_id, companyId, dto.plan);
+    return this.createCheckoutAction.execute(user.user_id, companyId, dto.plan, dto.quantity ?? 1);
   }
 
   @Get()

@@ -19,8 +19,6 @@ import { WhatsappConnectionService } from './channels/whatsapp/whatsapp-connecti
 import { WhatsappOutboundService } from './channels/whatsapp/whatsapp-outbound.service';
 import { WhatsappWindowService } from './channels/whatsapp/whatsapp-window.service';
 import { WhatsappWebhookController } from './channels/whatsapp/whatsapp.controller';
-import { WhatsappWebRelayController } from './channels/whatsapp-web/whatsapp-web-relay.controller';
-import { WhatsappWebRelayService } from './channels/whatsapp-web/whatsapp-web-relay.service';
 import { SalesBotConfigEntity } from './entities/sales-bot-config.entity';
 import { SalesAgentOrderEntity } from './entities/sales-agent-order.entity';
 import { SalesAgentFollowUpEntity } from './entities/sales-agent-follow-up.entity';
@@ -95,7 +93,6 @@ import { SalesAgentService } from './seller-agent.service';
     AgentChatsController,
     FollowUpController,
     WhatsappWebhookController,
-    WhatsappWebRelayController,
     WhatsappConnectionController,
     WhatsappConnectPageController,
   ],
@@ -122,7 +119,6 @@ import { SalesAgentService } from './seller-agent.service';
     FollowUpService,
     TelegramBotManager,
     WhatsappHandlerService,
-    WhatsappWebRelayService,
     AdminLevelGuard,
     // Instancia propia del cliente de Gemini (sin estado): se reutiliza la clase
     // del módulo `ai` sin importar todo ese módulo.

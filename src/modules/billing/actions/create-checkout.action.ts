@@ -9,23 +9,30 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { MoreThan, type DataSource, type Repository } from 'typeorm';
+import { type DataSource, type EntityManager, MoreThan, type Repository } from 'typeorm';
 
 import { APP_TIMEZONE } from '@/common/utils/dayjs';
+import { PlatformSettingsService } from '@/modules/platform-settings/platform-settings.service';
 import { resolvePlanTransition } from '@/modules/portal/internal/plan-transition';
 import {
   Subscription,
   type SubscriptionPlan,
 } from '@/modules/subscriptions/entities/subscription.entity';
-import { resolveCheckoutDecision } from '@/modules/subscriptions/internal/plan-policy';
+import {
+  hasRunningPaidPeriod,
+  resolveCheckoutDecision,
+} from '@/modules/subscriptions/internal/plan-policy';
 import { SubscriptionsService } from '@/modules/subscriptions/subscriptions.service';
 
 import {
   BILLING_CURRENCY,
   PAYMENT_LINK_REUSE_MIN_REMAINING_MS,
   PAYMENT_LINK_TTL_MS,
+  isPayablePlan,
+  PAID_PLANS,
   termsForPlan,
 } from '../billing.constants';
+import { findPendingChange } from '../internal/find-pending-change';
 import { toPaymentResponseDto, type PaymentResponseDto } from '../dto/payment-response.dto';
 import {
   SubscriptionPayment,
@@ -59,20 +66,33 @@ export class CreateCheckoutAction {
   constructor(
     private readonly wompi: WompiClient,
     private readonly subscriptionsService: SubscriptionsService,
+    private readonly platformSettings: PlatformSettingsService,
     @InjectDataSource() private readonly dataSource: DataSource,
     @InjectRepository(SubscriptionPayment)
     private readonly paymentsRepo: Repository<SubscriptionPayment>,
   ) {}
 
-  async execute(userId: number, companyId: number, plan: string): Promise<PaymentResponseDto> {
-    const terms = termsForPlan(plan);
-    if (!terms) {
+  async execute(
+    userId: number,
+    companyId: number,
+    plan: string,
+    quantity = 1,
+  ): Promise<PaymentResponseDto> {
+    if (!isPayablePlan(plan)) {
       throw new BadRequestException({
         message: 'Ese plan no se paga en línea.',
         payload: { code: 'PLAN_NOT_PAYABLE' },
       });
     }
     this.wompi.assertConfigured();
+    // Precio vigente; si no está disponible o está fuera de límites, no se cobra.
+    const terms = termsForPlan(plan, await this.platformSettings.getCurrent(), quantity);
+    if (!terms) {
+      throw new BadRequestException({
+        message: `Puedes pagar entre 1 y ${PAID_PLANS[plan].max_quantity} períodos de ese plan.`,
+        payload: { code: 'INVALID_QUANTITY' },
+      });
+    }
 
     const subscription = await this.subscriptionsService.findApplicable(companyId);
     if (!subscription) {
@@ -86,7 +106,7 @@ export class CreateCheckoutAction {
     }
 
     const now = new Date();
-    this.assertCheckoutAllowed(subscription, now);
+    await this.assertCheckoutAllowed(this.dataSource.manager, subscription, terms.plan, now);
 
     const reusable = await this.paymentsRepo.findOne({
       where: {
@@ -110,7 +130,7 @@ export class CreateCheckoutAction {
     let link;
     try {
       link = await this.wompi.createPaymentLink({
-        name: `PlacePOS · Plan ${terms.name}`,
+        name: `PlacePOS · Plan ${terms.name}${quantity > 1 ? ` x${quantity}` : ''}`,
         description: `Suscripción PlacePOS plan ${terms.name} (${terms.days} días)`,
         amount_in_cents: terms.amount_in_cents,
         currency: BILLING_CURRENCY,
@@ -145,28 +165,30 @@ export class CreateCheckoutAction {
       // Otra vez, ya con la fila bloqueada: un pago aplicado mientras se
       // creaba el link pudo cerrar la ventana de renovación. El link creado
       // en Wompi no llega al cliente, así que nadie lo puede pagar.
-      this.assertCheckoutAllowed(locked, now);
+      await this.assertCheckoutAllowed(manager, locked, terms.plan, now);
 
-      // Sin plan vigente: queda `payment_pending` con el plan pedido. Con plan
-      // vigente (renovación): el plan elegido queda programado para el corte;
-      // el estado sigue activo porque lo vigente ya está pagado.
-      const transition = resolvePlanTransition({
-        current_plan: locked.plan,
-        current_status: locked.status,
-        current_requested_plan: locked.requested_plan,
-        current_scheduled_plan: locked.scheduled_plan ?? null,
-        current_expires_at: locked.expires_at,
-        target_plan: terms.plan,
-        now,
-      });
-      if (transition.changed) {
-        await manager.update(Subscription, locked.id, {
-          status: transition.status,
-          requested_plan: transition.requested_plan,
-          plan_requested_at: transition.plan_requested_at,
-          scheduled_plan: transition.scheduled_plan,
-          plan_scheduled_at: transition.plan_scheduled_at,
+      // Sin plan vigente queda `payment_pending` con el plan pedido. Con plan
+      // vigente no se toca nada: un link abandonado no cambia ni bloquea nada;
+      // el cambio cuenta cuando el pago se aprueba.
+      if (!hasRunningPaidPeriod({ plan: locked.plan, expires_at: locked.expires_at, now })) {
+        const transition = resolvePlanTransition({
+          current_plan: locked.plan,
+          current_status: locked.status,
+          current_requested_plan: locked.requested_plan,
+          current_scheduled_plan: locked.scheduled_plan ?? null,
+          current_expires_at: locked.expires_at,
+          target_plan: terms.plan,
+          now,
         });
+        if (transition.changed) {
+          await manager.update(Subscription, locked.id, {
+            status: transition.status,
+            requested_plan: transition.requested_plan,
+            plan_requested_at: transition.plan_requested_at,
+            scheduled_plan: transition.scheduled_plan,
+            plan_scheduled_at: transition.plan_scheduled_at,
+          });
+        }
       }
 
       return manager.save(
@@ -202,27 +224,32 @@ export class CreateCheckoutAction {
   }
 
   /**
-   * Con un plan de pago vigente y un mes o más por delante, no se cobra: no se
-   * compra un plan encima de otro. El cliente recibe cuándo se abre la
-   * renovación para decírselo al dueño.
+   * Más tiempo del mismo plan se compra cuando sea; otro plan solo en el último
+   * mes, y con un cambio ya hecho solo se paga el plan elegido.
    */
-  private assertCheckoutAllowed(
-    subscription: Pick<Subscription, 'plan' | 'expires_at'>,
+  private async assertCheckoutAllowed(
+    manager: EntityManager,
+    subscription: Pick<Subscription, 'id' | 'plan' | 'expires_at' | 'scheduled_plan'>,
+    target_plan: SubscriptionPlan,
     now: Date,
-  ): void {
+  ): Promise<void> {
     const decision = resolveCheckoutDecision({
       plan: subscription.plan,
       expires_at: subscription.expires_at,
       now,
+      target_plan,
+      pending_change: await findPendingChange(manager, subscription, now),
     });
     if (decision.allowed) {
       return;
     }
     throw new ConflictException({
       message:
-        `Ya tienes el plan ${planName(subscription.plan)} activo hasta el ${formatLongDate(decision.period_ends_at)}. ` +
-        `Podrás pagar el siguiente período desde el ${formatLongDate(decision.renewal_opens_at)}. ` +
-        'Si quieres otro plan, prográmalo: empieza al terminar el actual.',
+        decision.code === 'PLAN_CHANGE_LOCKED'
+          ? 'Ya hiciste un cambio de plan: ahora solo puedes pagar el plan que elegiste.'
+          : `Ya tienes el plan ${planName(subscription.plan)} activo hasta el ${formatLongDate(decision.period_ends_at)}. ` +
+            `Podrás pagar otro plan desde el ${formatLongDate(decision.renewal_opens_at)}. ` +
+            'Si quieres cambiar, prográmalo: empieza al terminar el actual.',
       payload: {
         code: decision.code,
         renewal_opens_at: decision.renewal_opens_at.toISOString(),
@@ -232,7 +259,8 @@ export class CreateCheckoutAction {
   }
 }
 
-const planName = (plan: SubscriptionPlan): string => termsForPlan(plan)?.name ?? 'actual';
+const planName = (plan: SubscriptionPlan): string =>
+  isPayablePlan(plan) ? PAID_PLANS[plan].name : 'actual';
 
 /** "31 de diciembre de 2027", en la hora de Colombia. */
 const formatLongDate = (date: Date): string =>

@@ -1,10 +1,10 @@
-import { ForbiddenException, HttpException } from '@nestjs/common';
+import { ForbiddenException } from '@nestjs/common';
 
 import { AiService } from '../ai.service';
 
 // ---------------------------------------------------------------------------
-// Gate de acceso por cuenta: Place solo está disponible si el servidor tiene
-// llave de Gemini Y la company tiene `ai_enabled = true`. Apagado por defecto.
+// Gate de acceso por cuenta: Place exige `companies.ai_enabled = true` Y la
+// cuenta de IA propia del negocio. Nunca consume la IA de PlacePOS.
 // ---------------------------------------------------------------------------
 
 const USER = { user_id: 1, type: 'owner' } as never;
@@ -13,9 +13,9 @@ const ACTOR = { companyId: 7, isAdmin: true, permissions: new Set<string>(), use
 function build(opts: {
   geminiEnabled: boolean;
   companyAiEnabled: boolean | null;
-  /** Créditos que quedan hoy (por defecto 5). */
+  /** Créditos que quedan hoy (ya no limitan: el negocio paga su IA). */
   remaining?: number;
-  /** `true` = el negocio conectó su propia cuenta de IA. */
+  /** `false` = el negocio no ha conectado su IA (por defecto sí). */
   ownAccount?: boolean;
   /** `false` = instancia sin el módulo de conexiones (como antes). */
   withConnections?: boolean;
@@ -60,7 +60,7 @@ function build(opts: {
     companiesRepo as never,
     ...(opts.withConnections === false
       ? []
-      : [{ usesOwnAccount: jest.fn().mockResolvedValue(opts.ownAccount ?? false) } as never]),
+      : [{ usesOwnAccount: jest.fn().mockResolvedValue(opts.ownAccount ?? true) } as never]),
   );
 
   return { service, streamExecute, greetingExecute, credits };
@@ -79,10 +79,10 @@ describe('AiService · gate de acceso por cuenta', () => {
     expect(status.enabled).toBe(true);
   });
 
-  it('status.enabled = false si falta la llave de Gemini (aunque la cuenta esté encendida)', async () => {
+  it('status: no depende de la llave de PlacePOS', async () => {
     const { service } = build({ geminiEnabled: false, companyAiEnabled: true });
     const status = await service.status(USER, 7);
-    expect(status.enabled).toBe(false);
+    expect(status).toMatchObject({ enabled: true, needs_own_ai: false, own_ai_account: true });
   });
 
   it('status.enabled = false si la company no existe', async () => {
@@ -124,130 +124,53 @@ describe('AiService · gate de acceso por cuenta', () => {
     expect(greetingExecute).toHaveBeenCalledTimes(1);
   });
 
-  it('greeting sin créditos del día usa el saludo fijo (allowAi = false)', async () => {
+  it('greeting usa IA aunque no queden créditos de PlacePOS', async () => {
     const { service, greetingExecute } = build({
       geminiEnabled: true,
       companyAiEnabled: true,
       remaining: 0,
-    });
-    await service.greeting(USER, 7);
-    expect(greetingExecute).toHaveBeenCalledWith(USER, 7, expect.any(Number), false);
-  });
-});
-
-describe('AiService · créditos diarios', () => {
-  it('status informa los créditos de la cuenta', async () => {
-    const { service } = build({ geminiEnabled: true, companyAiEnabled: true, remaining: 3 });
-    const status = await service.status(USER, 7);
-    expect(status.credits).toEqual({ daily_limit: 5, used_today: 2, remaining: 3 });
-  });
-
-  it('reserveChatCredit reserva un crédito si quedan', async () => {
-    const { service, credits } = build({
-      geminiEnabled: true,
-      companyAiEnabled: true,
-      remaining: 1,
-    });
-    const reservation = await service.reserveChatCredit(7);
-    expect(credits.reserve).toHaveBeenCalledWith(7);
-    expect(reservation.status?.remaining).toBe(0);
-  });
-
-  it('sin créditos: 429 AI_CREDITS_EXHAUSTED con el mensaje para el cliente', async () => {
-    const { service } = build({ geminiEnabled: true, companyAiEnabled: true, remaining: 0 });
-    expect.assertions(3);
-    try {
-      await service.reserveChatCredit(7);
-    } catch (err) {
-      expect(err).toBeInstanceOf(HttpException);
-      expect((err as HttpException).getStatus()).toBe(429);
-      expect((err as HttpException).getResponse()).toMatchObject({
-        message: expect.stringContaining('consultas de Place') as unknown,
-        payload: { code: 'AI_CREDITS_EXHAUSTED' },
-      });
-    }
-  });
-
-  it('una cuenta apagada da 403 y NO toca los créditos', async () => {
-    const { service, credits } = build({ geminiEnabled: true, companyAiEnabled: false });
-    await expect(service.reserveChatCredit(7)).rejects.toBeInstanceOf(ForbiddenException);
-    expect(credits.reserve).not.toHaveBeenCalled();
-  });
-});
-
-describe('AiService · cuenta de IA propia del negocio (sin tope diario)', () => {
-  it('reserveChatCredit NO descuenta créditos y no bloquea aunque se hayan agotado', async () => {
-    const { service, credits } = build({
-      geminiEnabled: true,
-      companyAiEnabled: true,
-      remaining: 0,
-      ownAccount: true,
-    });
-    const reservation = await service.reserveChatCredit(7);
-    expect(credits.reserve).not.toHaveBeenCalled();
-    expect(reservation).toMatchObject({ company_id: 7, status: null, unmetered: true });
-  });
-
-  it('refundChatCredit de una reserva sin cobro no devuelve nada', async () => {
-    const { service, credits } = build({
-      geminiEnabled: true,
-      companyAiEnabled: true,
-      ownAccount: true,
-    });
-    const reservation = await service.reserveChatCredit(7);
-    await service.refundChatCredit(reservation);
-    expect(credits.refund).not.toHaveBeenCalled();
-  });
-
-  it('status: credits = null (sin tope) y own_ai_account = true', async () => {
-    const { service } = build({ geminiEnabled: true, companyAiEnabled: true, ownAccount: true });
-    const status = await service.status(USER, 7);
-    expect(status.credits).toBeNull();
-    expect(status.own_ai_account).toBe(true);
-  });
-
-  it('el saludo usa IA aunque no queden créditos de PlacePOS', async () => {
-    const { service, greetingExecute } = build({
-      geminiEnabled: true,
-      companyAiEnabled: true,
-      remaining: 0,
-      ownAccount: true,
     });
     await service.greeting(USER, 7);
     expect(greetingExecute).toHaveBeenCalledWith(USER, 7, expect.any(Number), true);
   });
+});
 
-  it('sigue respetando el interruptor de kdevs (ai_enabled) aunque tenga cuenta propia', async () => {
+describe('AiService · cada negocio paga su IA', () => {
+  it.each([{ ownAccount: false }, { withConnections: false }])(
+    'sin cuenta propia (%p): 403 AI_NOT_CONNECTED sin tocar IA ni créditos',
+    async (opts) => {
+      const h = build({ geminiEnabled: true, companyAiEnabled: true, ...opts });
+      const denied = { response: { payload: { code: 'AI_NOT_CONNECTED' } } };
+      await expect(h.service.reserveChatCredit(7)).rejects.toMatchObject(denied);
+      await expect(h.service.chat({ companyId: 7 } as never)).rejects.toMatchObject(denied);
+      await expect(h.service.greeting(USER, 7)).rejects.toMatchObject(denied);
+      expect(h.streamExecute).not.toHaveBeenCalled();
+      expect(h.greetingExecute).not.toHaveBeenCalled();
+      expect(h.credits.reserve).not.toHaveBeenCalled();
+      await expect(h.service.status(USER, 7)).resolves.toMatchObject({
+        enabled: true,
+        needs_own_ai: true,
+        own_ai_account: false,
+      });
+    },
+  );
+
+  it('con cuenta propia no hay tope: no reserva ni devuelve créditos', async () => {
     const { service, credits } = build({
       geminiEnabled: true,
-      companyAiEnabled: false,
-      ownAccount: true,
+      companyAiEnabled: true,
+      remaining: 0,
     });
-    await expect(service.reserveChatCredit(7)).rejects.toBeInstanceOf(ForbiddenException);
+    const reservation = await service.reserveChatCredit(7);
+    expect(reservation).toMatchObject({ company_id: 7, status: null, unmetered: true });
+    await service.refundChatCredit(reservation);
     expect(credits.reserve).not.toHaveBeenCalled();
+    expect(credits.refund).not.toHaveBeenCalled();
+    expect((await service.status(USER, 7)).credits).toBeNull();
   });
 
-  it('sin cuenta propia todo sigue igual: créditos y own_ai_account = false', async () => {
-    const { service, credits } = build({
-      geminiEnabled: true,
-      companyAiEnabled: true,
-      ownAccount: false,
-    });
-    const status = await service.status(USER, 7);
-    expect(status.credits).toEqual({ daily_limit: 5, used_today: 0, remaining: 5 });
-    expect(status.own_ai_account).toBe(false);
-    await service.reserveChatCredit(7);
-    expect(credits.reserve).toHaveBeenCalledWith(7);
-  });
-
-  it('sin el módulo de conexiones se comporta como antes', async () => {
-    const { service, credits } = build({
-      geminiEnabled: true,
-      companyAiEnabled: true,
-      withConnections: false,
-    });
-    await service.reserveChatCredit(7);
-    expect(credits.reserve).toHaveBeenCalledWith(7);
-    expect((await service.status(USER, 7)).own_ai_account).toBe(false);
+  it('el interruptor de kdevs (ai_enabled) sigue mandando', async () => {
+    const { service } = build({ geminiEnabled: true, companyAiEnabled: false });
+    await expect(service.reserveChatCredit(7)).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

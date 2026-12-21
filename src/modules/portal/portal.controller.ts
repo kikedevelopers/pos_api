@@ -1,4 +1,14 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Put,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 
@@ -11,19 +21,27 @@ import type { AuthUser } from '@/common/types/jwt-payload.type';
 import { SubscriptionResponseDto } from '@/modules/subscriptions/dto/subscription-response.dto';
 import { SkipSubscriptionCheck } from '@/modules/subscriptions/skip-subscription-check.decorator';
 
+import { UpdateCompanyAction } from '@/modules/companies/actions/update-company.action';
+import { ChangePasswordDto } from '@/modules/users/dto/change-password.dto';
+import { UsersService } from '@/modules/users/users.service';
+
+import { ListPortalBranchesAction } from './actions/list-portal-branches.action';
 import { ChangePlanAction } from './actions/change-plan.action';
 import { GetPortalAccountAction } from './actions/get-portal-account.action';
 import { PortalLoginAction } from './actions/portal-login.action';
 import { ChangePlanDto } from './dto/change-plan.dto';
 import { PortalAccountResponseDto } from './dto/portal-account.dto';
+import { UpdatePortalBusinessDto, UpdatePortalProfileDto } from './dto/portal-profile.dto';
+import { PortalBranchDto } from './dto/portal-branch.dto';
 import { PortalLoginDto, PortalLoginResponseDto } from './dto/portal-login.dto';
+import { UpdatePortalProfileAction } from './actions/update-portal-profile.action';
 import { PortalRoute } from './portal-route.decorator';
 
 /**
  * Portal de facturación de la landing (`placepos_lp`). Cloud-only.
  *
- * Es la superficie MÍNIMA que necesita alguien que solo quiere ver o cambiar su
- * plan: entrar, verse y elegir plan. Nada de datos del negocio.
+ * La cuenta del dueño en la web: ver y cambiar su plan, su perfil, la ficha de
+ * su negocio y su contraseña. Nada de la operación (ventas, inventario, caja).
  *
  * Las tres decisiones que gobiernan este controller:
  *
@@ -44,6 +62,10 @@ export class PortalController {
     private readonly portalLoginAction: PortalLoginAction,
     private readonly getPortalAccountAction: GetPortalAccountAction,
     private readonly changePlanAction: ChangePlanAction,
+    private readonly updateProfileAction: UpdatePortalProfileAction,
+    private readonly updateCompanyAction: UpdateCompanyAction,
+    private readonly usersService: UsersService,
+    private readonly listBranchesAction: ListPortalBranchesAction,
   ) {}
 
   @Post('auth/login')
@@ -101,5 +123,66 @@ export class PortalController {
     @Body() dto: ChangePlanDto,
   ): Promise<SubscriptionResponseDto> {
     return this.changePlanAction.execute(user.user_id, companyId, dto.plan);
+  }
+
+  @Get('account/branches')
+  @ApiBearerAuth('bearer')
+  @Roles('owner')
+  @ApiOperation({ summary: 'Negocio principal y sucursales del dueño' })
+  branches(
+    @CurrentUser() user: AuthUser,
+    @CurrentCompany() companyId: number,
+  ): Promise<PortalBranchDto[]> {
+    return this.listBranchesAction.execute(user.user_id, companyId);
+  }
+
+  @Put('account/profile')
+  @ApiBearerAuth('bearer')
+  @Roles('owner')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Actualizar nombre, apellido y correo' })
+  async updateProfile(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: UpdatePortalProfileDto,
+  ): Promise<{ updated: true }> {
+    await this.updateProfileAction.execute(user.user_id, dto);
+    return { updated: true };
+  }
+
+  @Put('account/business')
+  @ApiBearerAuth('bearer')
+  @Roles('owner')
+  @ApiOperation({ summary: 'Actualizar la ficha del negocio principal' })
+  async updateBusiness(
+    @CurrentCompany() companyId: number,
+    @Body() dto: UpdatePortalBusinessDto,
+  ): Promise<{ updated: true }> {
+    // La company sale del token, nunca del cliente.
+    await this.updateCompanyAction.execute(companyId, dto);
+    return { updated: true };
+  }
+
+  @Put('account/password')
+  @ApiBearerAuth('bearer')
+  @Roles('owner')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Cambiar la contraseña (misma regla que en la app)' })
+  async changePassword(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: ChangePasswordDto,
+  ): Promise<{ updated: true }> {
+    try {
+      await this.usersService.changePassword(user.user_id, dto);
+    } catch (e) {
+      // 401 aquí haría que la web cerrara la sesión: es un dato mal escrito.
+      if (e instanceof UnauthorizedException) {
+        throw new BadRequestException({
+          message: e.message,
+          payload: { code: 'CURRENT_PASSWORD_INVALID' },
+        });
+      }
+      throw e;
+    }
+    return { updated: true };
   }
 }

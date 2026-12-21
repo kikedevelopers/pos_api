@@ -2,6 +2,7 @@ import Big from 'big.js';
 import type { DataSource } from 'typeorm';
 
 import { BulkProcessProductsAction } from '@/modules/products/actions/bulk-process-products.action';
+import type { ProductImagesService } from '@/modules/product-images/product-images.service';
 import type { BulkItemDto } from '@/modules/products/dto/bulk-products.dto';
 
 import { cleanupCompany, createDisposableCompany, E2E_ACTOR, tryInitDataSource } from './helpers/e2e-db';
@@ -31,7 +32,9 @@ describe('Bulk import base/presentación (e2e, pos_db)', () => {
       return;
     }
     companyId = await createDisposableCompany(ds, COMPANY_NAME);
-    action = new BulkProcessProductsAction(ds);
+    action = new BulkProcessProductsAction(ds, {
+      removeImages: async () => 0,
+    } as unknown as ProductImagesService);
   });
 
   afterAll(async () => {

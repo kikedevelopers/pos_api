@@ -12,6 +12,7 @@ import {
 } from '@/modules/billing/entities/subscription-payment.entity';
 import type { WompiTransaction } from '@/modules/billing/wompi/wompi.types';
 import { ChangePlanAction } from '@/modules/portal/actions/change-plan.action';
+import { PlatformSettingsService } from '@/modules/platform-settings/platform-settings.service';
 import {
   Subscription,
   SubscriptionPlan,
@@ -70,6 +71,7 @@ const buildCheckout = (): CreateCheckoutAction =>
   new CreateCheckoutAction(
     wompi as never,
     subscriptionsService(),
+    new PlatformSettingsService(db(), alerts as never),
     db(),
     db().getRepository(SubscriptionPayment),
   );
@@ -80,6 +82,7 @@ const buildApply = (): ApplyWompiTransactionAction =>
     alerts as never,
     db(),
     db().getRepository(SubscriptionPayment),
+    new PlatformSettingsService(db(), alerts as never),
   );
 
 const buildChangePlan = (): ChangePlanAction =>
@@ -187,28 +190,21 @@ const itDb = (name: string, fn: () => Promise<void>): void =>
   });
 
 describe('Control de plan — no se compra un plan encima de otro (BD real)', () => {
-  itDb(
-    'el caso reportado: anual vigente con 65 días → comprar otro anual da 409 y no suma nada',
-    async () => {
-      const expires = new Date(Date.now() + 65 * DAY);
-      await setSubscription(SubscriptionPlan.ANNUAL, expires);
+  itDb('anual vigente: comprar 2 años más suma 730 días al final, sin perder ninguno', async () => {
+    const expires = new Date(Date.now() + 65 * DAY);
+    await setSubscription(SubscriptionPlan.ANNUAL, expires);
 
-      const error = await buildCheckout()
-        .execute(ownerId, companyId, 'annual')
-        .catch((e: unknown) => e);
+    const checkout = await buildCheckout().execute(ownerId, companyId, 'annual', 2);
+    expect(checkout.days_granted).toBe(730);
+    expect((await loadSubscription()).expires_at.getTime()).toBe(expires.getTime());
 
-      expect(error).toBeInstanceOf(ConflictException);
-      expect(
-        ((error as ConflictException).getResponse() as { payload: { code: string } }).payload.code,
-      ).toBe('RENEWAL_NOT_OPEN');
-      expect(wompi.createPaymentLink).not.toHaveBeenCalled();
-      expect(await countPayments()).toBe(0);
-      const sub = await loadSubscription();
-      expect(sub.expires_at.getTime()).toBe(expires.getTime());
-      expect(sub.plan).toBe('annual');
-      expect(sub.status).toBe('active');
-    },
-  );
+    const payment = await approve(checkout.reference);
+
+    expect(payment.status).toBe(SubscriptionPaymentStatus.APPROVED);
+    const sub = await loadSubscription();
+    expect(sub.plan).toBe('annual');
+    expect(sub.expires_at.getTime()).toBe(expires.getTime() + 730 * DAY);
+  });
 
   itDb('tampoco se paga el mensual encima del anual vigente', async () => {
     await setSubscription(SubscriptionPlan.ANNUAL, new Date(Date.now() + 200 * DAY));
@@ -244,14 +240,17 @@ describe('Control de plan — cambio programado (BD real)', () => {
     },
   );
 
-  itDb('volver a elegir el anual retira el cambio programado', async () => {
+  itDb('un solo cambio: programado el mensual, volver al anual da 409', async () => {
     await setSubscription(SubscriptionPlan.ANNUAL, new Date(Date.now() + 400 * DAY));
     await buildChangePlan().execute(ownerId, companyId, SubscriptionPlan.MONTHLY);
 
-    const dto = await buildChangePlan().execute(ownerId, companyId, SubscriptionPlan.ANNUAL);
-
-    expect(dto.scheduled_plan).toBeNull();
-    expect((await loadSubscription()).scheduled_plan).toBeNull();
+    await expect(
+      buildChangePlan().execute(ownerId, companyId, SubscriptionPlan.ANNUAL),
+    ).rejects.toBeInstanceOf(ConflictException);
+    await expect(buildCheckout().execute(ownerId, companyId, 'annual')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect((await loadSubscription()).scheduled_plan).toBe('monthly');
   });
 
   itDb('la BD rechaza programar "free" (volver a gratis es cancelar, no programar)', async () => {
@@ -274,7 +273,8 @@ describe('Control de plan — renovación en el último mes (BD real)', () => {
       let sub = await loadSubscription();
       expect(sub.status).toBe('active');
       expect(sub.requested_plan).toBeNull();
-      expect(sub.scheduled_plan).toBe('monthly');
+      // Un link sin pagar no cambia ni bloquea nada.
+      expect(sub.scheduled_plan).toBeNull();
 
       const payment = await approve(checkout.reference);
 
@@ -287,8 +287,8 @@ describe('Control de plan — renovación en el último mes (BD real)', () => {
       expect(sub.scheduled_plan).toBeNull();
       expect(sub.expires_at.getTime()).toBe(expires.getTime() + 30 * DAY);
 
-      // Ya pagó el siguiente período: la ventana se cerró, no se cobra otra vez.
-      await expect(buildCheckout().execute(ownerId, companyId, 'monthly')).rejects.toBeInstanceOf(
+      // Ya cambió de plan: no puede volver a pagar el anterior.
+      await expect(buildCheckout().execute(ownerId, companyId, 'annual')).rejects.toBeInstanceOf(
         ConflictException,
       );
 

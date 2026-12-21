@@ -7,7 +7,12 @@ import type { ConfigService } from '@nestjs/config';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 
-import { AiProviderConnectionsService } from '../ai-provider-connections.service';
+import {
+  AiProviderConnectionsService,
+  HEALTH_INCIDENT_WINDOW_MS,
+  HEALTH_PROBE_TTL_MS,
+  HEALTH_RECOVERY_SUCCESSES,
+} from '../ai-provider-connections.service';
 import {
   SaveAiProviderConnectionDto,
   VerifyAiProviderKeyDto,
@@ -349,5 +354,85 @@ describe('DTOs de /ai-provider', () => {
       await errorsOf(SaveAiProviderConnectionDto, { provider: 'openai', is_active: 'si' }),
     ).toContain('is_active');
     expect(await errorsOf(VerifyAiProviderKeyDto, {})).toContain('provider');
+  });
+});
+
+describe('AiProviderConnectionsService · health', () => {
+  const START = new Date('2026-12-21T15:00:00Z').getTime();
+  const later = (ms: number) => jest.setSystemTime(Date.now() + ms);
+  const transient = { kind: 'unavailable' as const, message: 'OpenAI no está disponible.' };
+
+  beforeEach(() => jest.useFakeTimers({ now: START }));
+  afterEach(() => jest.useRealTimers());
+
+  it.each([null, row({ is_active: false })])('sin cuenta activa (%#): none', async (stored) => {
+    const { service, runner } = build({ stored });
+    await expect(service.health(7)).resolves.toEqual({
+      state: 'none',
+      provider_label: null,
+      message: null,
+    });
+    expect(runner.verify).not.toHaveBeenCalled();
+  });
+
+  it('llave que responde: online, y se vuelve a comprobar solo cada 5 minutos', async () => {
+    const { service, runner } = build({ stored: row() });
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'online', message: null });
+    later(HEALTH_PROBE_TTL_MS - 1);
+    await service.health(7);
+    expect(runner.verify).toHaveBeenCalledTimes(1);
+    later(2);
+    await service.health(7);
+    expect(runner.verify).toHaveBeenCalledTimes(2);
+  });
+
+  it('último error guardado: error, sin comprobar', async () => {
+    const { service, runner } = build({ stored: row({ last_error: 'Sin saldo.' }) });
+    await expect(service.health(7)).resolves.toMatchObject({
+      state: 'error',
+      message: 'Sin saldo.',
+    });
+    expect(runner.verify).not.toHaveBeenCalled();
+  });
+
+  it('llave que no descifra: error', async () => {
+    const { service } = build({ stored: row({ api_key_ciphertext: 'basura' }) });
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'error' });
+  });
+
+  it('comprobación rechazada: error', async () => {
+    const { service } = build({ stored: row(), valid: false });
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'error' });
+  });
+
+  it('proveedor caído al comprobar: degraded', async () => {
+    const { service, runner } = build({ stored: row() });
+    runner.verify.mockResolvedValue({ valid: false, failure: transient } as never);
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'degraded' });
+  });
+
+  it('un fallo pasajero deja degraded hasta 3 respuestas buenas', async () => {
+    const { service } = build({ stored: row() });
+    await service.reportFailure(7, transient);
+    for (let i = 1; i < HEALTH_RECOVERY_SUCCESSES; i += 1) {
+      await service.reportSuccess(7);
+      await expect(service.health(7)).resolves.toMatchObject({ state: 'degraded' });
+    }
+    await service.reportSuccess(7);
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'online' });
+  });
+
+  it('el fallo pasajero caduca a los 10 minutos', async () => {
+    const { service } = build({ stored: row() });
+    await service.reportFailure(7, transient);
+    later(HEALTH_INCIDENT_WINDOW_MS);
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'online' });
+  });
+
+  it('volver a guardar la cuenta borra los fallos recordados', async () => {
+    const { service } = build({ stored: row() });
+    await service.reportFailure(7, transient);
+    service.invalidate(7);
+    await expect(service.health(7)).resolves.toMatchObject({ state: 'online' });
   });
 });

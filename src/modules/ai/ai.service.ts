@@ -1,13 +1,8 @@
-import {
-  ForbiddenException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  Optional,
-} from '@nestjs/common';
+import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
+import { OWN_AI_REQUIRED_ERROR } from './internal/gemini-client';
 import { AiProviderConnectionsService } from '@/modules/ai-providers/ai-provider-connections.service';
 import { Company } from '@/modules/companies/entities/company.entity';
 import type { AuthUser } from '@/common/types/jwt-payload.type';
@@ -48,6 +43,8 @@ export interface AiStatus {
   credits: AiCreditsStatus | null;
   /** `true` si responde la cuenta de IA propia del negocio. */
   own_ai_account: boolean;
+  /** Falta conectar la IA del negocio: el chat no responde hasta hacerlo. */
+  needs_own_ai: boolean;
 }
 
 /** Mensaje para el cliente cuando la cuenta agotó sus preguntas del día. */
@@ -85,34 +82,28 @@ export class AiService {
     return company?.ai_enabled === true;
   }
 
-  /**
-   * Place está disponible para la cuenta si el servidor tiene llave de Gemini Y
-   * la company tiene el acceso habilitado desde el panel superadmin.
-   */
-  async isAvailableFor(companyId: number): Promise<boolean> {
-    if (!(await this.geminiClient.isEnabledFor(companyId))) {
-      return false;
-    }
-    return this.isCompanyAiEnabled(companyId);
-  }
-
-  /** Lanza 403 (AI_NOT_ENABLED) si la cuenta no tiene acceso a Place. */
+  /** Lanza 403 si la cuenta no tiene Place o no ha conectado su propia IA. */
   async assertAvailableFor(companyId: number): Promise<void> {
-    if (await this.isAvailableFor(companyId)) {
-      return;
+    if (!(await this.isCompanyAiEnabled(companyId))) {
+      throw new ForbiddenException({
+        message: 'El asistente Place no está habilitado para tu cuenta.',
+        payload: { code: 'AI_NOT_ENABLED' },
+      });
     }
-    throw new ForbiddenException({
-      message: 'El asistente Place no está habilitado para tu cuenta.',
-      payload: { code: 'AI_NOT_ENABLED' },
-    });
+    // Cada negocio paga su IA: Place nunca consume la de PlacePOS.
+    if (!(await this.usesOwnAccount(companyId))) {
+      throw new ForbiddenException({
+        message: OWN_AI_REQUIRED_ERROR,
+        payload: { code: 'AI_NOT_CONNECTED' },
+      });
+    }
   }
 
   async status(user: AuthUser, companyId: number): Promise<AiStatus> {
-    const [actor, enabled, own, credits] = await Promise.all([
+    const [actor, enabled, own] = await Promise.all([
       this.resolveActor.execute(user, companyId),
-      this.isAvailableFor(companyId),
+      this.isCompanyAiEnabled(companyId),
       this.usesOwnAccount(companyId),
-      this.credits.status(companyId),
     ]);
 
     return {
@@ -121,37 +112,20 @@ export class AiService {
       defaultModel: this.geminiClient.resolveModel(),
       models: this.geminiClient.allowedModels,
       tools: toolSummariesFor(actor),
-      credits: own ? null : credits,
+      // Con IA propia no hay tope diario de PlacePOS.
+      credits: null,
       own_ai_account: own,
+      needs_own_ai: !own,
     };
   }
 
   /**
-   * Gate de un mensaje al chat: acceso habilitado Y un crédito del día. Reserva
-   * el crédito ANTES de abrir el stream (atómico); sin créditos lanza 429
-   * `AI_CREDITS_EXHAUSTED` como error HTTP normal.
+   * Gate de un mensaje al chat, como error HTTP normal antes de abrir el
+   * stream. El negocio paga sus tokens: no se descuentan créditos.
    */
   async reserveChatCredit(companyId: number): Promise<CreditReservation> {
     await this.assertAvailableFor(companyId);
-    // Con cuenta propia el negocio paga sus tokens: no hay tope diario.
-    if (await this.usesOwnAccount(companyId)) {
-      return { company_id: companyId, day: creditsDay(), status: null, unmetered: true };
-    }
-    const reservation = await this.credits.reserve(companyId);
-    if (reservation) {
-      return reservation;
-    }
-    throw new HttpException(
-      {
-        message: CREDITS_EXHAUSTED_MESSAGE,
-        // El filtro global solo conserva `code` y `details` del payload.
-        payload: {
-          code: 'AI_CREDITS_EXHAUSTED',
-          details: { credits: await this.credits.status(companyId) },
-        },
-      },
-      HttpStatus.TOO_MANY_REQUESTS,
-    );
+    return { company_id: companyId, day: creditsDay(), status: null, unmetered: true };
   }
 
   /** Devuelve el crédito de un mensaje cuya respuesta falló. */
@@ -163,13 +137,9 @@ export class AiService {
   }
 
   async greeting(user: AuthUser, companyId: number): Promise<AiGreeting> {
-    // Gate por cuenta: sin acceso no se gasta una llamada a Gemini para saludar.
+    // Gate por cuenta: sin acceso o sin IA propia no se llama a ninguna IA.
     await this.assertAvailableFor(companyId);
-    // Sin preguntas disponibles hoy, el saludo es el fijo: no se gasta un token.
-    const allowAi =
-      (await this.usesOwnAccount(companyId)) ||
-      (await this.credits.status(companyId)).remaining > 0;
-    return this.generateGreeting.execute(user, companyId, Date.now(), allowAi);
+    return this.generateGreeting.execute(user, companyId, Date.now(), true);
   }
 
   /**
