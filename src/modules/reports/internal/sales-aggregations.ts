@@ -117,8 +117,8 @@ export async function fetchCashSales(
       -- 37.200,48. El tope existe porque en efectivo amount es lo que
       -- entregó el cliente, vuelto incluido.
       SELECT
-        COALESCE(SUM(LEAST(pagos.pagado, si.total)), 0)::float AS gross_sales,
-        COALESCE(SUM(si.cost * LEAST(pagos.pagado, si.total) / NULLIF(si.total, 0)), 0)::float AS gross_cost
+        COALESCE(SUM(LEAST(pagos.pagado, tope.disponible)), 0)::float AS gross_sales,
+        COALESCE(SUM(si.cost * LEAST(pagos.pagado, tope.disponible) / NULLIF(si.total, 0)), 0)::float AS gross_cost
       FROM sale_invoices si
       INNER JOIN LATERAL (
         SELECT SUM(sp.amount) AS pagado
@@ -128,6 +128,16 @@ export async function fetchCashSales(
           AND sp.is_voided = false
           AND sp.payment_method = 'CASH'
       ) pagos ON pagos.pagado IS NOT NULL
+      -- En una venta mixta el efectivo solo puede cubrir lo que no cubrió la
+      -- consignación (el resto es vuelto).
+      CROSS JOIN LATERAL (
+        SELECT si.total - LEAST(COALESCE(SUM(t.amount), 0), si.total) AS disponible
+        FROM sale_payments t
+        WHERE t.sale_invoice_id = si.id
+          AND t.company_id = $1
+          AND t.is_voided = false
+          AND t.payment_method = 'TRANSFER'
+      ) tope
       WHERE si.company_id = $1
         AND si.ticket_type = 'SALE'
         AND si.is_deleted = false
@@ -207,6 +217,15 @@ export async function fetchCashNotes(
  * una factura con varios pagos o método mixto duplique su `si.cost` (una vez
  * por rama de pago). Ver la nota extensa en `fetchCashSales`.
  */
+/** Consignaciones vivas con lo ya pagado antes en la misma factura. */
+const TRANSFER_PAYMENTS = `(
+        SELECT p.sale_invoice_id, p.company_id, p.bank_name, p.amount,
+               SUM(p.amount) OVER (PARTITION BY p.sale_invoice_id ORDER BY p.created_at, p.id)
+                 - p.amount AS paid_before
+        FROM sale_payments p
+        WHERE p.company_id = $1 AND p.is_voided = false AND p.payment_method = 'TRANSFER'
+      )`;
+
 /**
  * Combina consignaciones BRUTAS con el ajuste por notas (NC/ND) → NETO: total,
  * costo y detalle por banco. Función PURA (testeable sin DB). El ajuste ya viene
@@ -248,6 +267,7 @@ export function computeNetConsignaciones(
  * El ajuste se prorratea por banco según lo pagado a cada uno. NC resta, ND suma
  * — mismo criterio que el path de efectivo.
  */
+
 export async function fetchTransferSales(
   dataSource: DataSource,
   cid: string,
@@ -258,17 +278,15 @@ export async function fetchTransferSales(
     dataSource.query<ConsigRow[]>(
       `
       SELECT
-        COALESCE(SUM(LEAST(sp.amount, si.total)), 0)::float AS consig_total,
-        COALESCE(SUM(si.cost * LEAST(sp.amount, si.total) / NULLIF(si.total, 0)), 0)::float AS consig_cost
-      FROM sale_payments sp
+        COALESCE(SUM((LEAST(sp.paid_before + sp.amount, si.total) - LEAST(sp.paid_before, si.total))), 0)::float AS consig_total,
+        COALESCE(SUM(si.cost * (LEAST(sp.paid_before + sp.amount, si.total) - LEAST(sp.paid_before, si.total)) / NULLIF(si.total, 0)), 0)::float AS consig_cost
+      FROM ${TRANSFER_PAYMENTS} sp
       INNER JOIN sale_invoices si
         ON sp.sale_invoice_id = si.id
        AND si.company_id = $1
       WHERE sp.company_id = $1
-        AND sp.is_voided = false
         AND si.ticket_type = 'SALE'
         AND si.is_deleted = false
-        AND sp.payment_method = 'TRANSFER'
         AND COALESCE(si.sold_at, si.created_at) BETWEEN $2 AND $3
         AND NOT EXISTS (
           SELECT 1 FROM sale_credits sc
@@ -282,16 +300,14 @@ export async function fetchTransferSales(
       `
       SELECT
         COALESCE(sp.bank_name, 'Sin especificar') AS bank_name,
-        COALESCE(SUM(LEAST(sp.amount, si.total)), 0)::float AS amount
-      FROM sale_payments sp
+        COALESCE(SUM((LEAST(sp.paid_before + sp.amount, si.total) - LEAST(sp.paid_before, si.total))), 0)::float AS amount
+      FROM ${TRANSFER_PAYMENTS} sp
       INNER JOIN sale_invoices si
         ON sp.sale_invoice_id = si.id
        AND si.company_id = $1
       WHERE sp.company_id = $1
-        AND sp.is_voided = false
         AND si.ticket_type = 'SALE'
         AND si.is_deleted = false
-        AND sp.payment_method = 'TRANSFER'
         AND COALESCE(si.sold_at, si.created_at) BETWEEN $2 AND $3
         AND NOT EXISTS (
           SELECT 1 FROM sale_credits sc

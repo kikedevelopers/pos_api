@@ -89,10 +89,8 @@ export class MarkPurchaseReceivedAction {
         where: { purchase_id: String(id), company_id: String(companyId) },
       });
 
-      // IMPORTANTE: el recálculo de costos (promedio ponderado con flete) debe
-      // correr ANTES del increment del stock, para que el `stockBefore` que usa
-      // la fórmula sea el stock previo a esta compra (lee Product.stock actual).
-      // Paridad placepos `receivePurchase`.
+      // El costo del producto pasa a ser el de ESTA compra (con flete); no se
+      // promedia con el stock existente. Ver recalculate-product-costs.helper.
       await recalculateProductCosts(manager, purchaseLines, {
         eventType: ProductCostHistoryEvent.RECEIVE,
         purchaseId: id,

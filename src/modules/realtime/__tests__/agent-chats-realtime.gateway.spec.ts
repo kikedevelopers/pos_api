@@ -16,6 +16,7 @@ describe('RealtimeGateway · agent-chats:changed', () => {
     const gateway = new RealtimeGateway(
       { verify: jest.fn() } as never,
       { getOrThrow: jest.fn().mockReturnValue('secret') } as never,
+      { connected: jest.fn(), disconnected: jest.fn() } as never,
     );
     (gateway as unknown as { server: unknown }).server = { to };
     return { gateway, to, emit };

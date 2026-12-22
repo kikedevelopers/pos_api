@@ -7,32 +7,25 @@ import { toBig } from '@/common/utils/precision';
 import {
   fetchAbonosByCashier,
   fetchNewCreditsByCashier,
-  fetchNotesByCashier,
-  fetchSalesByCashier,
+  fetchOrdersByCashier,
   fetchSalesCountByCashier,
-  fetchSalesProfitByCashier,
 } from '../internal/cashier-aggregations';
 import { round2 } from '../internal/aggregations';
 import { parseDateRange, todayUtc } from '../internal/date-range';
+import { GetIncludeOrdersInReportsAction } from '@/modules/app-settings/actions/get-include-orders-in-reports.action';
+import { fetchContadoSalesBySeller } from '@/modules/financial-facts/internal/contado-sales';
 
 /**
- * Resumen del día agregado por cajero. Base VENTAS (una venta a crédito es una
- * venta más):
+ * Resumen del día agregado por cajero. Es el resumen general (`/dashboard/today`)
+ * discriminado: la suma de los cajeros cuadra con él.
  *
- *   - `cashSales` / `transferSales`: ventas de contado por método, ajustadas por
- *     NC/ND prorrateadas según los pagos.
- *   - `creditSales`: valor DEVENGADO de los créditos generados por el cajero
- *     (una venta a crédito cuenta el día en que se hace). Discriminado.
- *   - `totalSales`: cashSales + transferSales + creditSales (Total Ventas).
- *   - `profit`: utilidad DEVENGADA de las ventas del cajero — contado (con NC/ND)
- *     + crédito íntegro. NO incluye la utilidad de abonos (eso es cartera).
- *   - `margin`: profit / totalSales * 100. 0 si no hay ventas.
- *   - `surplus`: totalSales - profit (excedente/reinversión).
- *   - `salesCount`: número de tickets V emitidos por el cajero.
- *   - `newCredits`: { count, total } de créditos generados (= creditSales.total).
- *   - `creditPaymentsCash` / `creditPaymentsTransfer` / `creditPaymentsTotal`:
- *     abonos a créditos recibidos por el cajero (Recaudo de Cartera, dinero real).
- *     Se muestran discriminados, aparte de las ventas — NO entran a totalSales.
+ *   - `cashSales` / `transferSales`: contado consolidado por factura (NC resta,
+ *     ND suma), atribuido al vendedor de la venta.
+ *   - `creditSales`: valor devengado de los créditos generados hoy.
+ *   - `ordersTotal`: pedidos del día (0 con `include_orders_in_reports` OFF).
+ *   - `totalSales`: cashSales + transferSales + creditSales + ordersTotal.
+ *   - `profit`: utilidad de contado + crédito + pedidos (sin abonos).
+ *   - `creditPayments*`: abonos recibidos por el cajero; NO entran a totalSales.
  */
 export interface CashierSummary {
   userId: number;
@@ -40,6 +33,9 @@ export interface CashierSummary {
   cashSales: number;
   transferSales: number;
   creditSales: number;
+  ordersCount: number;
+  ordersTotal: number;
+  ordersProfit: number;
   // Ganancia y margen POR MÉTODO (para el desglose): la ganancia de contado se
   // prorratea por método; la del crédito es su ganancia devengada. La suma
   // cashProfit + transferProfit + creditProfit = profit.
@@ -72,6 +68,8 @@ export interface TodayByCashierResult {
     cashSales: number;
     transferSales: number;
     creditSales: number;
+    ordersCount: number;
+    ordersTotal: number;
     creditPaymentsCash: number;
     creditPaymentsTransfer: number;
     creditPaymentsTotal: number;
@@ -95,6 +93,9 @@ interface Bucket {
   transferProfit: Big;
   creditSales: Big;
   profitCreditSales: Big;
+  ordersCount: number;
+  ordersTotal: Big;
+  ordersProfit: Big;
   creditPaymentsCash: Big;
   creditPaymentsTransfer: Big;
   salesCount: number;
@@ -112,25 +113,30 @@ interface Bucket {
  */
 @Injectable()
 export class GetTodayByCashierAction {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly getIncludeOrdersInReports: GetIncludeOrdersInReportsAction,
+  ) {}
 
   async execute(companyId: number, dateInput?: string): Promise<TodayByCashierResult> {
     const today = dateInput ?? todayUtc();
     // parseDateRange con from=to valida formato y descarta fechas inválidas.
     const range = parseDateRange(today, today);
 
-    const [salesRows, salesProfitRows, notesRows, abonosRows, newCreditsRows, salesCountByUser] =
+    const includeOrders = await this.getIncludeOrdersInReports.execute(companyId);
+    const [contadoRows, ordersRows, abonosRows, newCreditsRows, salesCountByUser] =
       await Promise.all([
-        fetchSalesByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd),
-        fetchSalesProfitByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd),
-        fetchNotesByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd),
+        fetchContadoSalesBySeller(this.dataSource, companyId, range.dateStart, range.dateEnd),
+        includeOrders.enabled
+          ? fetchOrdersByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd)
+          : Promise.resolve([]),
         fetchAbonosByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd),
         fetchNewCreditsByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd),
         fetchSalesCountByCashier(this.dataSource, companyId, range.dateStart, range.dateEnd),
       ]);
 
     const byUser = new Map<number, Bucket>();
-    const ensure = (userId: number | null, userName: string): Bucket => {
+    const ensure = (userId: number | string | null, userName: string): Bucket => {
       // pg entrega `bigint` (created_by_id) como STRING. Unas queries keyean con
       // string ("6") y otras (salesCount/abonosProfitShare) con Number(6). Como
       // un Map distingue "6" de 6, el mismo cajero se partía en DOS: uno con
@@ -154,6 +160,9 @@ export class GetTodayByCashierAction {
         transferProfit: new Big(0),
         creditSales: new Big(0),
         profitCreditSales: new Big(0),
+        ordersCount: 0,
+        ordersTotal: new Big(0),
+        ordersProfit: new Big(0),
         creditPaymentsCash: new Big(0),
         creditPaymentsTransfer: new Big(0),
         salesCount: 0,
@@ -164,35 +173,19 @@ export class GetTodayByCashierAction {
       return fresh;
     };
 
-    for (const row of salesRows) {
+    for (const row of contadoRows) {
       const b = ensure(row.user_id, row.user_name);
       b.cashSales = b.cashSales.plus(toBig(row.cash_total));
       b.transferSales = b.transferSales.plus(toBig(row.transfer_total));
-    }
-
-    for (const row of salesProfitRows) {
-      const b = ensure(row.user_id, '');
       b.cashProfit = b.cashProfit.plus(toBig(row.cash_profit));
       b.transferProfit = b.transferProfit.plus(toBig(row.transfer_profit));
     }
 
-    for (const row of notesRows) {
+    for (const row of ordersRows) {
       const b = ensure(row.user_id, row.user_name);
-      const cash = toBig(row.cash_total);
-      const transfer = toBig(row.transfer_total);
-      const cashProfit = toBig(row.cash_profit);
-      const transferProfit = toBig(row.transfer_profit);
-      if (row.note_type === 'CREDIT') {
-        b.cashSales = b.cashSales.minus(cash);
-        b.transferSales = b.transferSales.minus(transfer);
-        b.cashProfit = b.cashProfit.minus(cashProfit);
-        b.transferProfit = b.transferProfit.minus(transferProfit);
-      } else {
-        b.cashSales = b.cashSales.plus(cash);
-        b.transferSales = b.transferSales.plus(transfer);
-        b.cashProfit = b.cashProfit.plus(cashProfit);
-        b.transferProfit = b.transferProfit.plus(transferProfit);
-      }
+      b.ordersCount += Number(row.count);
+      b.ordersTotal = b.ordersTotal.plus(toBig(row.total));
+      b.ordersProfit = b.ordersProfit.plus(toBig(row.profit));
     }
 
     for (const row of abonosRows) {
@@ -222,6 +215,7 @@ export class GetTodayByCashierAction {
           !b.transferSales.eq(0) ||
           !b.creditPaymentsCash.eq(0) ||
           !b.creditPaymentsTransfer.eq(0) ||
+          !b.ordersTotal.eq(0) ||
           b.salesCount > 0 ||
           b.newCreditsCount > 0,
       )
@@ -229,6 +223,8 @@ export class GetTodayByCashierAction {
         const cashSales = round2(b.cashSales.toNumber());
         const transferSales = round2(b.transferSales.toNumber());
         const creditSales = round2(b.creditSales.toNumber());
+        const ordersTotal = round2(b.ordersTotal.toNumber());
+        const ordersProfit = round2(b.ordersProfit.toNumber());
         const cashProfit = round2(b.cashProfit.toNumber());
         const transferProfit = round2(b.transferProfit.toNumber());
         const creditProfit = round2(b.profitCreditSales.toNumber());
@@ -240,11 +236,15 @@ export class GetTodayByCashierAction {
         // Total VENTAS del cajero (DEVENGADO) = contado + consignación + crédito.
         // Los abonos (Recaudo de cartera) NO entran aquí — van discriminados aparte.
         const totalSales = round2(
-          b.cashSales.plus(b.transferSales).plus(b.creditSales).toNumber(),
+          b.cashSales.plus(b.transferSales).plus(b.creditSales).plus(b.ordersTotal).toNumber(),
         );
         // Ganancia DEVENGADA = suma de la ganancia por método (contado + crédito).
         const profit = round2(
-          b.cashProfit.plus(b.transferProfit).plus(b.profitCreditSales).toNumber(),
+          b.cashProfit
+            .plus(b.transferProfit)
+            .plus(b.profitCreditSales)
+            .plus(b.ordersProfit)
+            .toNumber(),
         );
         const surplus = round2(toBig(totalSales).minus(toBig(profit)).toNumber());
         const pctMargin = (prof: number, base: number): number =>
@@ -255,6 +255,9 @@ export class GetTodayByCashierAction {
           cashSales,
           transferSales,
           creditSales,
+          ordersCount: b.ordersCount,
+          ordersTotal,
+          ordersProfit,
           cashProfit,
           cashMargin: pctMargin(cashProfit, cashSales),
           transferProfit,
@@ -282,6 +285,8 @@ export class GetTodayByCashierAction {
         cashSales: acc.cashSales.plus(c.cashSales),
         transferSales: acc.transferSales.plus(c.transferSales),
         creditSales: acc.creditSales.plus(c.creditSales),
+        ordersCount: acc.ordersCount + c.ordersCount,
+        ordersTotal: acc.ordersTotal.plus(c.ordersTotal),
         creditPaymentsCash: acc.creditPaymentsCash.plus(c.creditPaymentsCash),
         creditPaymentsTransfer: acc.creditPaymentsTransfer.plus(c.creditPaymentsTransfer),
         totalSales: acc.totalSales.plus(c.totalSales),
@@ -294,6 +299,8 @@ export class GetTodayByCashierAction {
         cashSales: new Big(0),
         transferSales: new Big(0),
         creditSales: new Big(0),
+        ordersCount: 0,
+        ordersTotal: new Big(0),
         creditPaymentsCash: new Big(0),
         creditPaymentsTransfer: new Big(0),
         totalSales: new Big(0),
@@ -318,6 +325,8 @@ export class GetTodayByCashierAction {
         cashSales: round2(totalsAcc.cashSales.toNumber()),
         transferSales: round2(totalsAcc.transferSales.toNumber()),
         creditSales: round2(totalsAcc.creditSales.toNumber()),
+        ordersCount: totalsAcc.ordersCount,
+        ordersTotal: round2(totalsAcc.ordersTotal.toNumber()),
         creditPaymentsCash: round2(totalsAcc.creditPaymentsCash.toNumber()),
         creditPaymentsTransfer: round2(totalsAcc.creditPaymentsTransfer.toNumber()),
         creditPaymentsTotal: round2(

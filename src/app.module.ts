@@ -69,6 +69,8 @@ import { TaxesModule } from './modules/taxes/taxes.module';
 import { FeCatalogsModule } from './modules/fe-catalogs/fe-catalogs.module';
 import { PurchasesModule } from './modules/purchases/purchases.module';
 import { RealtimeModule } from './modules/realtime/realtime.module';
+import { TeamChatModule } from './modules/team-chat/team-chat.module';
+import { FeaturePresentationsModule } from './modules/feature-presentations/feature-presentations.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { RolesModule } from './modules/roles/roles.module';
 import { SalesModule } from './modules/sales/sales.module';
@@ -254,6 +256,8 @@ import { WalletsModule } from './modules/wallets/wallets.module';
     // servidor HTTP/puerto que la API. SalesModule lo importa para emitir al
     // crear venta; se declara aquí para activar el IoAdapter por defecto.
     RealtimeModule,
+    TeamChatModule,
+    FeaturePresentationsModule,
     // Fase 6 — Ventas.
     SalesModule,
     // Place VENDEDOR en canales de chat (Telegram). Aislado del asistente `ai`.

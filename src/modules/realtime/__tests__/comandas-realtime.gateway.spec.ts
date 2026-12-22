@@ -12,7 +12,11 @@ describe('RealtimeGateway · comandas:changed', () => {
     const to = jest.fn().mockReturnValue({ emit });
     const jwtService = { verify: jest.fn() };
     const configService = { getOrThrow: jest.fn().mockReturnValue('secret') };
-    const gateway = new RealtimeGateway(jwtService as never, configService as never);
+    const gateway = new RealtimeGateway(
+      jwtService as never,
+      configService as never,
+      { connected: jest.fn(), disconnected: jest.fn() } as never,
+    );
     (gateway as unknown as { server: unknown }).server = { to };
     return { gateway, to, emit };
   }

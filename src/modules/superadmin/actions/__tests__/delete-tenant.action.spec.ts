@@ -45,16 +45,17 @@ function build(opts: Options) {
   const removeAllForCompany = jest.fn((_id: number) =>
     opts.imagesError ? Promise.reject(opts.imagesError) : Promise.resolve(),
   );
+  const removeChatMedia = jest.fn((_id: number) => Promise.resolve());
   const refresh = jest.fn((_id: number) =>
     opts.telegramError ? Promise.reject(opts.telegramError) : Promise.resolve(),
   );
   const action = new DeleteTenantAction(
     dataSource as never,
-    { removeAllForCompany } as never,
+    { removeAllForCompany, removeChatMedia } as never,
     { purge } as never,
     { refresh } as never,
   );
-  return { action, query, qb, dataSource, purge, removeAllForCompany, refresh };
+  return { action, query, qb, dataSource, purge, removeAllForCompany, removeChatMedia, refresh };
 }
 
 const PRINCIPAL = { id: '8', name: 'Esencia & Grano', is_branch: false };
@@ -156,9 +157,7 @@ describe('DeleteTenantAction', () => {
       await action.execute(12, 'Esencia & Grano Sur');
 
       expect(purge).toHaveBeenCalledWith(expect.anything(), ['12']);
-      expect(query.mock.calls.some(([sql]) => String(sql).includes('company_members'))).toBe(
-        false,
-      );
+      expect(query.mock.calls.some(([sql]) => String(sql).includes('company_members'))).toBe(false);
     });
 
     it('todo ocurre en UNA transacción', async () => {
@@ -173,7 +172,7 @@ describe('DeleteTenantAction', () => {
 
   describe('limpieza fuera de la BD', () => {
     it('limpia del bucket las imágenes del tenant y de sus sucursales', async () => {
-      const { action, removeAllForCompany } = build({
+      const { action, removeAllForCompany, removeChatMedia } = build({
         company: PRINCIPAL,
         branchIds: ['12', '30'],
       });
@@ -181,6 +180,7 @@ describe('DeleteTenantAction', () => {
       await action.execute(8, 'Esencia & Grano');
 
       expect(removeAllForCompany.mock.calls.map(([id]) => id)).toEqual([8, 12, 30]);
+      expect(removeChatMedia.mock.calls.map(([id]) => id)).toEqual([8, 12, 30]);
     });
 
     it('detiene el bot de Telegram de cada company borrada', async () => {

@@ -105,6 +105,7 @@ export class DeleteTenantAction {
     // referencie. Un fallo aquí no deshace el borrado (ya está confirmado).
     for (const id of ids) {
       await this.productImages.removeAllForCompany(Number(id));
+      await this.productImages.removeChatMedia(Number(id));
       try {
         await this.telegramBots.refresh(Number(id));
       } catch (e) {

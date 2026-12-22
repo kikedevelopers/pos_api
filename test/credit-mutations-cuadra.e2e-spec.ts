@@ -175,7 +175,7 @@ describe('Mutaciones de crédito — cuadra al centavo (e2e pos_db)', () => {
     closure: new GetDailyClosureAction(d, flagOff()),
     extended: new GetExtendedSummaryAction(d, flagOff()),
     today: new GetTodayAction(d, flagOff()),
-    cashier: new GetTodayByCashierAction(d),
+    cashier: new GetTodayByCashierAction(d, includeOrdersFlagStub(false)),
     perf: new GetPerformanceAction(d, flagOff()),
     rfm: new GetCustomersRfmAction(d),
   });

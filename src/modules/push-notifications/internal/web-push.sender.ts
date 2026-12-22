@@ -31,12 +31,12 @@ export class WebPushSender {
     return this.config.publicKey;
   }
 
-  async send(target: PushTarget, payload: string): Promise<void> {
+  async send(target: PushTarget, payload: string, ttlSeconds = 60 * 60): Promise<void> {
     await webpush.sendNotification(
       { endpoint: target.endpoint, keys: { p256dh: target.p256dh, auth: target.auth } },
       payload,
       {
-        TTL: 60 * 60,
+        TTL: ttlSeconds,
         urgency: 'high',
         vapidDetails: {
           subject: this.config.subject,

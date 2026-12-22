@@ -5,6 +5,7 @@ import { Storage, type Bucket } from '@google-cloud/storage';
 import { resolveGcsStorageOptions } from '@/common/gcs/gcs-credentials';
 import type { BackupsConfig } from '@/config/backups.config';
 import type { ProductImagesConfig } from '@/config/product-images.config';
+import { TEAM_CHAT_MEDIA_PREFIX } from '@/modules/team-chat/team-chat.constants';
 
 /**
  * Acceso a Google Cloud Storage para las imágenes del inventario.
@@ -173,10 +174,18 @@ export class ProductImageStorageService {
    * Nunca lanza: el tenant ya se eliminó y un fallo aquí no puede revertirlo.
    */
   async removeCompanyFolder(companyId: number): Promise<void> {
+    await this.removeByPrefix(this.companyPrefix(companyId));
+  }
+
+  /** Borra los archivos de los chats de un negocio. Nunca lanza. */
+  async removeChatFolder(companyId: number): Promise<void> {
+    await this.removeByPrefix(`${TEAM_CHAT_MEDIA_PREFIX}/${companyId}/`);
+  }
+
+  private async removeByPrefix(prefix: string): Promise<void> {
     if (!this.isConfigured) {
       return;
     }
-    const prefix = this.companyPrefix(companyId);
     try {
       await this.getBucket().deleteFiles({ prefix, force: true });
       this.logger.log(`Imágenes borradas del bucket: ${prefix}`);

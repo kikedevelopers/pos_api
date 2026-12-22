@@ -207,6 +207,15 @@ export class ProductImagesService {
   }
 
   /**
+   * Borra los archivos de los chats del negocio (`chats-media/<id>/`). Solo para
+   * la eliminación DEFINITIVA: restaurar un respaldo conserva sus mensajes, y
+   * esos necesitan sus archivos.
+   */
+  async removeChatMedia(companyId: number): Promise<void> {
+    await this.storage.removeChatFolder(companyId);
+  }
+
+  /**
    * Programa la purga de las imágenes de los productos que se acaban de
    * archivar. Se llama DENTRO de la transacción del archivado: la marca y el
    * archivado son el mismo hecho y no pueden quedar desparejos.

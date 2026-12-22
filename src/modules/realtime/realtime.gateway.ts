@@ -1,9 +1,16 @@
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { OnGatewayConnection, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import {
+  OnGatewayConnection,
+  OnGatewayDisconnect,
+  WebSocketGateway,
+  WebSocketServer,
+} from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
 
 import type { JwtPayload } from '@/common/types/jwt-payload.type';
+
+import { PresenceTracker } from './presence.tracker';
 
 /**
  * Gateway de tiempo real (Socket.IO).
@@ -26,7 +33,7 @@ import type { JwtPayload } from '@/common/types/jwt-payload.type';
  * envía Origin no-estándar y reflejarlo es correcto aquí.
  */
 @WebSocketGateway({ cors: { origin: true, credentials: false } })
-export class RealtimeGateway implements OnGatewayConnection {
+export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   private readonly server!: Server;
 
@@ -35,6 +42,7 @@ export class RealtimeGateway implements OnGatewayConnection {
   constructor(
     private readonly jwtService: JwtService,
     configService: ConfigService,
+    private readonly presence: PresenceTracker,
   ) {
     // Mismo secret que la auth HTTP (`JwtStrategy` / `JwtIssuerService`).
     this.jwtSecret = configService.getOrThrow<string>('JWT_SECRET');
@@ -83,6 +91,12 @@ export class RealtimeGateway implements OnGatewayConnection {
       return;
     }
 
+    // Presencia: solo quien usa la app (el portal de la cuenta no cuenta).
+    if (payload.scope !== 'portal') {
+      (client.data as SocketData).presence_user_id = userId;
+      void this.presence.connected(userId, companyId);
+    }
+
     // SIEMPRE: room propio del usuario dentro de su company.
     void client.join(this.userRoom(companyId, userId));
 
@@ -101,6 +115,13 @@ export class RealtimeGateway implements OnGatewayConnection {
     // de la company → room agregado.
     if (type !== 'employee') {
       void client.join(this.allRoom(companyId));
+    }
+  }
+
+  handleDisconnect(client: Socket): void {
+    const userId = (client.data as SocketData | undefined)?.presence_user_id;
+    if (userId !== undefined) {
+      this.presence.disconnected(userId);
     }
   }
 
@@ -277,6 +298,10 @@ export class RealtimeGateway implements OnGatewayConnection {
   private companyRoom(companyId: number): string {
     return `company:${companyId}`;
   }
+}
+
+interface SocketData {
+  presence_user_id?: number;
 }
 
 /** Evento único de invalidación de lista de tickets. */

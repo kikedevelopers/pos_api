@@ -59,6 +59,7 @@ describe('Borrado completo de tenant desde superadmin (e2e, pos_db)', () => {
     new DeleteTenantAction(
       db(),
       {
+        removeChatMedia: () => Promise.resolve(),
         removeAllForCompany: (id: number) => {
           images_removed.push(id);
           return Promise.resolve();

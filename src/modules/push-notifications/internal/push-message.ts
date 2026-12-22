@@ -27,8 +27,7 @@ export interface AgentOrderPush {
 }
 
 /** Ruta de la PWA que abre el pedido en Reportes → Agente. */
-export const agentOrderUrl = (orderId: number): string =>
-  `/reportes?tab=agente&order=${orderId}`;
+export const agentOrderUrl = (orderId: number): string => `/reportes?tab=agente&order=${orderId}`;
 
 /** Ruta de la PWA que abre el centro de notificaciones. */
 export const NOTIFICATIONS_URL = '/?notifications=open';
@@ -61,6 +60,39 @@ export const buildAgentOrderPush = (
     order_id: event.order_id,
   };
 };
+
+/** Mensaje del chat del equipo que se avisa por push a quien lo recibe. */
+export interface TeamMessagePush {
+  recipient_user_id: number;
+  sender_user_id: number;
+  sender_name: string;
+  /** Lo que se lee en la lista de chats (texto, "Foto: …", "Crédito VTA-1 · …"). */
+  preview: string;
+  /** Si es una respuesta, el hilo que se abre al tocar. */
+  thread_root_id: number | null;
+}
+
+/** Ruta de la PWA que abre la conversación (y su hilo). */
+export const teamChatUrl = (senderId: number, threadRootId: number | null): string =>
+  `/chats?user=${senderId}${threadRootId ? `&thread=${threadRootId}` : ''}`;
+
+/**
+ * Etiqueta por conversación (y por hilo): el mensaje nuevo reemplaza al
+ * anterior. La PWA la usa para retirar el aviso cuando se lee el chat.
+ */
+export const teamChatTag = (senderId: number, threadRootId: number | null): string =>
+  `team-chat-${senderId}${threadRootId ? `-${threadRootId}` : ''}`;
+
+export const buildTeamMessagePush = (
+  event: TeamMessagePush,
+  subscriptionCompanyId: number,
+): PushMessage => ({
+  title: event.sender_name,
+  body: clip(event.preview, MAX_BODY),
+  url: teamChatUrl(event.sender_user_id, event.thread_root_id),
+  tag: teamChatTag(event.sender_user_id, event.thread_root_id),
+  company_id: subscriptionCompanyId,
+});
 
 /** El servicio push dice que la suscripción ya no existe: hay que borrarla. */
 export const isGoneSubscription = (statusCode: unknown): boolean =>

@@ -117,12 +117,13 @@ describe('Imágenes de items (e2e, pos_db) — archivado y purga', () => {
     await action.execute([Number(productId)], companyId);
 
     const [row] = await ds.query<Array<{ days: string }>>(
-      `SELECT EXTRACT(DAY FROM (image_purge_at - now()))::int AS days
+      `SELECT EXTRACT(EPOCH FROM (image_purge_at - now())) / 86400 AS days
        FROM products WHERE id = $1`,
       [productId],
     );
-    // 6 porque `now()` avanzó unos milisegundos desde que se calculó la fecha.
-    expect(Number(row.days)).toBe(RETENTION_DAYS - 1);
+    // Con margen (±7 min): la fecha la pone la app y `now()` la BD, así que un
+    // desfase de milisegundos entre relojes no debe cambiar el resultado.
+    expect(Number(row.days)).toBeCloseTo(RETENTION_DAYS, 2);
   });
 
   it('archivar un producto SIN imagen no programa ninguna purga', async () => {
@@ -150,9 +151,13 @@ describe('Imágenes de items (e2e, pos_db) — archivado y purga', () => {
       [objectName, productId],
     );
 
-    const purge = new PurgeExpiredProductImagesAction(ds, stub as never, {
-      invalidate: () => undefined,
-    } as never);
+    const purge = new PurgeExpiredProductImagesAction(
+      ds,
+      stub as never,
+      {
+        invalidate: () => undefined,
+      } as never,
+    );
     await purge.execute();
 
     const [row] = await ds.query<Array<{ image: string | null }>>(
@@ -173,9 +178,13 @@ describe('Imágenes de items (e2e, pos_db) — archivado y purga', () => {
       [objectName, productId],
     );
 
-    const purge = new PurgeExpiredProductImagesAction(ds, stub as never, {
-      invalidate: () => undefined,
-    } as never);
+    const purge = new PurgeExpiredProductImagesAction(
+      ds,
+      stub as never,
+      {
+        invalidate: () => undefined,
+      } as never,
+    );
     const result = await purge.execute();
 
     const [row] = await ds.query<Array<{ image: string | null; image_purge_at: Date | null }>>(

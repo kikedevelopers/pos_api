@@ -29,7 +29,9 @@ const event = {
   body: 'Ana hizo el pedido P-1',
 };
 
-const makeService = (options: { enabled?: boolean; rows?: unknown[]; adminUsers?: string[] } = {}) => {
+const makeService = (
+  options: { enabled?: boolean; rows?: unknown[]; adminUsers?: string[] } = {},
+) => {
   const repo = {
     query: jest.fn(async (): Promise<unknown[]> => options.rows ?? []),
     delete: jest.fn(async () => ({ affected: 1 })),
@@ -194,5 +196,65 @@ describe('PushNotificationsService.notifyAgentOrder', () => {
     const h = makeService();
     h.repo.query.mockRejectedValueOnce(new Error('db'));
     await expect(h.service.notifyAgentOrder(event)).resolves.toBeUndefined();
+  });
+});
+
+describe('PushNotificationsService.notifyTeamMessage', () => {
+  const message = {
+    recipient_user_id: 11,
+    sender_user_id: 9,
+    sender_name: 'Ana Ruiz',
+    preview: 'hola',
+    thread_root_id: null,
+  };
+
+  it('llega a todos los dispositivos del destinatario, sin importar el negocio', async () => {
+    const h = makeService({
+      rows: [sub(), sub({ id: '2', company_id: '99', endpoint: 'https://push.example/2' })],
+    });
+    await h.service.notifyTeamMessage(message);
+
+    const [sql, params] = h.repo.query.mock.calls[0] as unknown as [string, unknown[]];
+    expect(sql).toContain('WHERE user_id = $1');
+    expect(params).toEqual([11]);
+    expect(h.sender.send).toHaveBeenCalledTimes(2);
+    expect(payloadOf(h.sender.send.mock.calls[0])).toEqual({
+      title: 'Ana Ruiz',
+      body: 'hola',
+      url: '/chats?user=9',
+      tag: 'team-chat-9',
+      company_id: 20,
+    });
+    // Vale la pena aunque el teléfono vuelva a tener señal horas después.
+    expect((h.sender.send.mock.calls[0] as unknown[])[2]).toBe(24 * 60 * 60);
+  });
+
+  it('una respuesta abre su hilo y un texto largo se recorta', async () => {
+    const h = makeService({ rows: [sub()] });
+    await h.service.notifyTeamMessage({ ...message, thread_root_id: 4, preview: 'x'.repeat(400) });
+    const payload = payloadOf(h.sender.send.mock.calls[0]);
+    expect(payload).toMatchObject({ url: '/chats?user=9&thread=4', tag: 'team-chat-9-4' });
+    expect((payload.body as string).length).toBe(180);
+  });
+
+  it('sin llaves VAPID no hace nada', async () => {
+    const h = makeService({ enabled: false, rows: [sub()] });
+    await h.service.notifyTeamMessage(message);
+    expect(h.repo.query).not.toHaveBeenCalled();
+    expect(h.sender.send).not.toHaveBeenCalled();
+  });
+
+  it('una suscripción muerta se borra y las demás reciben', async () => {
+    const h = makeService({ rows: [sub(), sub({ id: '2' })] });
+    h.sender.send.mockRejectedValueOnce(Object.assign(new Error('gone'), { statusCode: 410 }));
+    await h.service.notifyTeamMessage(message);
+    expect(h.repo.delete).toHaveBeenCalledWith({ id: '1' });
+    expect(h.sender.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('si la BD falla, no lanza', async () => {
+    const h = makeService();
+    h.repo.query.mockRejectedValueOnce(new Error('db'));
+    await expect(h.service.notifyTeamMessage(message)).resolves.toBeUndefined();
   });
 });

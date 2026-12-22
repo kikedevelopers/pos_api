@@ -11,7 +11,11 @@ describe('RealtimeGateway · tables:changed', () => {
     const to = jest.fn().mockReturnValue({ emit });
     const jwtService = { verify: jest.fn() };
     const configService = { getOrThrow: jest.fn().mockReturnValue('secret') };
-    const gateway = new RealtimeGateway(jwtService as never, configService as never);
+    const gateway = new RealtimeGateway(
+      jwtService as never,
+      configService as never,
+      { connected: jest.fn(), disconnected: jest.fn() } as never,
+    );
     (gateway as unknown as { server: unknown }).server = { to };
     return { gateway, to, emit, jwtService };
   }
@@ -31,6 +35,7 @@ describe('RealtimeGateway · tables:changed', () => {
     jwtService.verify.mockReturnValue({ user_id: 7, company_id: 42, type: 'employee' });
     const join = jest.fn();
     const client = {
+      data: {},
       handshake: { auth: { token: 'tok' }, headers: {} },
       join,
       disconnect: jest.fn(),
@@ -48,6 +53,7 @@ describe('RealtimeGateway · tables:changed', () => {
     jwtService.verify.mockReturnValue({ user_id: 1, company_id: 42, type: 'owner' });
     const join = jest.fn();
     const client = {
+      data: {},
       handshake: { auth: { token: 'tok' }, headers: {} },
       join,
       disconnect: jest.fn(),
