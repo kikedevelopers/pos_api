@@ -315,8 +315,7 @@ export class GetDailyClosureAction {
       }));
       const total = round2(toBig(cash).plus(toBig(consignacion)).toNumber());
       const profit = round2(abonoProfitByAge[which]);
-      const margin =
-        total > 0 ? round2(toBig(profit).div(total).times(100).toNumber()) : 0;
+      const margin = total > 0 ? round2(toBig(profit).div(total).times(100).toNumber()) : 0;
       return { cash, consignacion, consignacionDetalle, total, profit, margin };
     };
     const abonosByCreditAge = {
@@ -338,7 +337,9 @@ export class GetDailyClosureAction {
         fetchNewCredits(this.dataSource, cid, dateStart, dateEnd),
         fetchTotalPendingCredits(this.dataSource, cid),
         this.fetchAdjustmentNotes(cid, dateStart, dateEnd),
-        fetchCollectedProfit(this.dataSource, companyId, dateStart, dateEnd),
+        fetchCollectedProfit(this.dataSource, companyId, dateStart, dateEnd, {
+          capPerSale: true,
+        }),
       ]);
 
     const adjustmentNotes = adjustmentNotesRows.map((row) => ({

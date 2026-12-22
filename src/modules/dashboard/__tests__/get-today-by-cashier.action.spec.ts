@@ -1,5 +1,7 @@
 import type { DataSource } from 'typeorm';
 
+import type { GetIncludeOrdersInReportsAction } from '@/modules/app-settings/actions/get-include-orders-in-reports.action';
+
 import { GetTodayByCashierAction } from '../actions/get-today-by-cashier.action';
 
 /**
@@ -12,33 +14,40 @@ import { GetTodayByCashierAction } from '../actions/get-today-by-cashier.action'
  *     NO entran a totalSales (sin doble conteo).
  */
 describe('GetTodayByCashierAction (base ventas, incluye crédito)', () => {
+  const flag = (enabled: boolean) =>
+    ({ execute: async () => ({ enabled }) }) as unknown as GetIncludeOrdersInReportsAction;
+
   function makeDs(): DataSource {
     // Router por SQL: cada agregación se identifica por un fragmento único.
     const query = jest.fn((sql: string) => {
-      // fetchNotesByCashier (único con CTE note_costs) → sin notas.
-      if (/WITH note_costs AS/.test(sql)) {
-        return Promise.resolve([]);
-      }
       // fetchNewCreditsByCashier (consolidado neto de notas): crédito 200, gan 80.
       if (/AS amount/.test(sql) && /note_agg/.test(sql)) {
         return Promise.resolve([
           { user_id: 7, user_name: 'Ana', count: 1, amount: 200, profit: 80 },
         ]);
       }
-      // fetchSalesProfitByCashier (CTE payment_split): utilidad de contado 40
-      // (todo en efectivo).
-      if (/WITH payment_split AS/.test(sql)) {
-        return Promise.resolve([{ user_id: 7, cash_profit: 40, transfer_profit: 0 }]);
+      // fetchContadoSalesBySeller (único con CTE split): 100 efectivo, gan 40.
+      if (/split AS/.test(sql)) {
+        return Promise.resolve([
+          {
+            user_id: '7',
+            user_name: 'Ana',
+            cash_total: 100,
+            transfer_total: 0,
+            cash_profit: 40,
+            transfer_profit: 0,
+          },
+        ]);
+      }
+      // fetchOrdersByCashier: 2 pedidos por 50, ganancia 10.
+      if (/si\.ticket_type = 'ORDER'/.test(sql)) {
+        return Promise.resolve([
+          { user_id: '7', user_name: 'Ana', count: 2, total: 50, profit: 10 },
+        ]);
       }
       // fetchSalesCountByCashier.
       if (/COUNT\(\*\)::int AS count/.test(sql)) {
         return Promise.resolve([{ user_id: 7, count: 2 }]);
-      }
-      // fetchSalesByCashier (agrupa por si.created_by_id): contado efectivo 100.
-      if (/GROUP BY si\.created_by_id, user_name/.test(sql)) {
-        return Promise.resolve([
-          { user_id: 7, user_name: 'Ana', cash_total: 100, transfer_total: 0 },
-        ]);
       }
       // fetchAbonosByCashier (agrupa por sp.created_by_id): abono efectivo 30.
       if (/GROUP BY sp\.created_by_id, user_name/.test(sql)) {
@@ -52,7 +61,7 @@ describe('GetTodayByCashierAction (base ventas, incluye crédito)', () => {
   }
 
   it('el crédito entra a Total Ventas y a la ganancia; los abonos quedan aparte', async () => {
-    const action = new GetTodayByCashierAction(makeDs());
+    const action = new GetTodayByCashierAction(makeDs(), flag(false));
     const result = await action.execute(42, '2026-07-15');
 
     expect(result.cashiers).toHaveLength(1);
@@ -80,11 +89,35 @@ describe('GetTodayByCashierAction (base ventas, incluye crédito)', () => {
   });
 
   it('totals consolida totalSales y ganancia devengada', async () => {
-    const action = new GetTodayByCashierAction(makeDs());
+    const action = new GetTodayByCashierAction(makeDs(), flag(false));
     const { totals } = await action.execute(42, '2026-07-15');
     expect(totals.totalSales).toBe(300);
     expect(totals.creditSales).toBe(200);
     expect(totals.profit).toBe(120);
     expect(totals.creditPaymentsTotal).toBe(30);
+  });
+
+  it('flag de pedidos ON: se discriminan y suman al total y a la ganancia', async () => {
+    const action = new GetTodayByCashierAction(makeDs(), flag(true));
+    const { cashiers, totals } = await action.execute(42, '2026-07-15');
+
+    expect(cashiers[0].ordersCount).toBe(2);
+    expect(cashiers[0].ordersTotal).toBe(50);
+    expect(cashiers[0].totalSales).toBe(350);
+    expect(cashiers[0].profit).toBe(130);
+    expect(totals.ordersCount).toBe(2);
+    expect(totals.ordersTotal).toBe(50);
+  });
+
+  it('flag de pedidos OFF: ni se consultan ni se suman', async () => {
+    const ds = makeDs();
+    const action = new GetTodayByCashierAction(ds, flag(false));
+    const { totals } = await action.execute(42, '2026-07-15');
+
+    expect(totals.ordersCount).toBe(0);
+    expect(totals.ordersTotal).toBe(0);
+    expect(totals.totalSales).toBe(300);
+    const sqls = (ds.query as jest.Mock).mock.calls.map((c) => c[0] as string);
+    expect(sqls.some((q) => /ticket_type = 'ORDER'/.test(q))).toBe(false);
   });
 });

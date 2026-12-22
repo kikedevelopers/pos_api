@@ -41,7 +41,25 @@ const CREDIT_IS_TODAY = `(COALESCE(si.sold_at, si.created_at) BETWEEN $2 AND $3)
  * ella: el `SUM` por-factura se PARTICIONA, así que la suma de los grupos es
  * EXACTAMENTE el total sin agrupar.
  */
-function collectedProfitSql(paymentFilter: string, groupByCreditAge = false): string {
+function collectedProfitSql(
+  paymentFilter: string,
+  groupByCreditAge = false,
+  capPerSale = false,
+): string {
+  // Con tope por factura, cada pago cuenta solo lo que aún faltaba por cubrir
+  // del total consolidado: dos pagos (p.ej. original + nota débito) nunca suman
+  // más que la venta.
+  const counted = capPerSale
+    ? `LEAST(sp.paid_before + sp.amount, cons.total) - LEAST(sp.paid_before, cons.total)`
+    : `LEAST(sp.amount, cons.total)`;
+  const payments = capPerSale
+    ? `(
+        SELECT p.*, SUM(p.amount) OVER (PARTITION BY p.sale_invoice_id ORDER BY p.created_at, p.id)
+                    - p.amount AS paid_before
+        FROM sale_payments p
+        WHERE p.company_id = $1 AND p.is_voided = false
+      )`
+    : `sale_payments`;
   const ageColumn = groupByCreditAge ? `${CREDIT_IS_TODAY} AS is_today,` : '';
   const ageGroupBy = groupByCreditAge ? 'GROUP BY is_today' : '';
   return `
@@ -64,9 +82,9 @@ function collectedProfitSql(paymentFilter: string, groupByCreditAge = false): st
     SELECT
       ${ageColumn}
       COALESCE(SUM(
-        LEAST(sp.amount, cons.total) * (cons.total - cons.cost) / NULLIF(cons.total, 0)
+        (${counted}) * (cons.total - cons.cost) / NULLIF(cons.total, 0)
       ), 0)::float AS amount
-    FROM sale_payments sp
+    FROM ${payments} sp
     INNER JOIN sale_invoices si
       ON sp.sale_invoice_id = si.id
      AND si.company_id = $1
@@ -95,12 +113,10 @@ export async function fetchCollectedProfit(
   companyId: number,
   dateStart: Date,
   dateEnd: Date,
+  options: { capPerSale?: boolean } = {},
 ): Promise<number> {
-  const rows = await dataSource.query<AmountRow[]>(collectedProfitSql(''), [
-    String(companyId),
-    dateStart,
-    dateEnd,
-  ]);
+  const sql = collectedProfitSql('', false, options.capPerSale ?? false);
+  const rows = await dataSource.query<AmountRow[]>(sql, [String(companyId), dateStart, dateEnd]);
   return Number(rows[0]?.amount ?? 0);
 }
 

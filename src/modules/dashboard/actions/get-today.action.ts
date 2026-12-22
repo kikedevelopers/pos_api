@@ -10,7 +10,6 @@ import {
   fetchPurchasePaymentsToday,
   fetchPurchasesToday,
   fetchSalesCount,
-  fetchSalesNotesAdjustment,
   fetchSupplierDebt,
   fetchTodayCreditsBalance,
   round2,
@@ -18,10 +17,11 @@ import {
 import { fetchCashAccounts, type CashAccountsResult } from '../internal/cash-accounts';
 import { parseDateRange, todayUtc } from '../internal/date-range';
 import { computeTodayTotals } from '../internal/today-orders';
+import { fetchCollectedProfit } from '@/modules/financial-facts/internal/collection-facts';
 import {
-  fetchAbonoCollectedProfit,
-  fetchCollectedProfit,
-} from '@/modules/financial-facts/internal/collection-facts';
+  fetchContadoSalesBySeller,
+  type ContadoSalesRow,
+} from '@/modules/financial-facts/internal/contado-sales';
 import { GetIncludeOrdersInReportsAction } from '@/modules/app-settings/actions/get-include-orders-in-reports.action';
 import {
   computeOrdersProfit,
@@ -34,8 +34,8 @@ import {
  * Espejo PlacePos `TodaySummaryPayload` (`dashboard.routes.ts:660`).
  *
  * Convenciones (paridad PlacePos):
- *   - `cashSales` / `transferSales` = pagos a ventas REGULARES (no crédito)
- *     ajustados por notas (NC resta, ND suma) del mismo día.
+ *   - `cashSales` / `transferSales` = ventas de contado del día consolidadas
+ *     por factura (NC resta, ND suma). Ver `financial-facts/internal/contado-sales.ts`.
  *   - `creditPaymentsCash` / `creditPaymentsTransfer` = abonos recibidos a
  *     invoices a crédito (Activos del día).
  *   - `newCredits` = créditos GENERADOS (Pasivos): conteo + total.
@@ -107,12 +107,7 @@ export class GetTodayAction {
     const range = parseDateRange(today, today);
 
     const [
-      salesCash,
-      salesTransfer,
-      ncCash,
-      ndCash,
-      ncTransfer,
-      ndTransfer,
+      contadoRows,
       creditsCash,
       creditsTransfer,
       expensesTotal,
@@ -125,49 +120,8 @@ export class GetTodayAction {
       todayCreditsBalance,
       cashAccounts,
       collectedProfitValue,
-      abonoCollectedProfitValue,
     ] = await Promise.all([
-      fetchPaymentsTotal(this.dataSource, companyId, 'CASH', false, range.dateStart, range.dateEnd),
-      fetchPaymentsTotal(
-        this.dataSource,
-        companyId,
-        'TRANSFER',
-        false,
-        range.dateStart,
-        range.dateEnd,
-      ),
-      fetchSalesNotesAdjustment(
-        this.dataSource,
-        companyId,
-        'CASH',
-        'CREDIT',
-        range.dateStart,
-        range.dateEnd,
-      ),
-      fetchSalesNotesAdjustment(
-        this.dataSource,
-        companyId,
-        'CASH',
-        'DEBIT',
-        range.dateStart,
-        range.dateEnd,
-      ),
-      fetchSalesNotesAdjustment(
-        this.dataSource,
-        companyId,
-        'TRANSFER',
-        'CREDIT',
-        range.dateStart,
-        range.dateEnd,
-      ),
-      fetchSalesNotesAdjustment(
-        this.dataSource,
-        companyId,
-        'TRANSFER',
-        'DEBIT',
-        range.dateStart,
-        range.dateEnd,
-      ),
+      fetchContadoSalesBySeller(this.dataSource, companyId, range.dateStart, range.dateEnd),
       fetchPaymentsTotal(this.dataSource, companyId, 'CASH', true, range.dateStart, range.dateEnd),
       fetchPaymentsTotal(
         this.dataSource,
@@ -198,16 +152,16 @@ export class GetTodayAction {
       fetchSupplierDebt(this.dataSource, companyId),
       fetchTodayCreditsBalance(this.dataSource, companyId, range.dateStart, range.dateEnd),
       fetchCashAccounts(this.dataSource, companyId),
-      fetchCollectedProfit(this.dataSource, companyId, range.dateStart, range.dateEnd),
-      // Utilidad cobrada SOLO de abonos (para aislar la utilidad de CONTADO:
-      // collected − abonos = contado). Se usa en la ganancia DEVENGADA del día.
-      fetchAbonoCollectedProfit(this.dataSource, companyId, range.dateStart, range.dateEnd),
+      fetchCollectedProfit(this.dataSource, companyId, range.dateStart, range.dateEnd, {
+        capPerSale: true,
+      }),
     ]);
 
-    const cashSales = round2(toBig(salesCash).minus(toBig(ncCash)).plus(toBig(ndCash)).toNumber());
-    const transferSales = round2(
-      toBig(salesTransfer).minus(toBig(ncTransfer)).plus(toBig(ndTransfer)).toNumber(),
-    );
+    // Contado consolidado (factura ± notas): el mismo cálculo que Cajeros.
+    const sumContado = (pick: (row: ContadoSalesRow) => number): number =>
+      round2(contadoRows.reduce((acc, row) => acc.plus(toBig(pick(row))), toBig(0)).toNumber());
+    const cashSales = sumContado((row) => row.cash_total);
+    const transferSales = sumContado((row) => row.transfer_total);
     const creditPaymentsCash = round2(creditsCash);
     const creditPaymentsTransfer = round2(creditsTransfer);
     const creditPaymentsTotal = round2(
@@ -265,10 +219,7 @@ export class GetTodayAction {
         .plus(toBig(ordersTotal))
         .toNumber(),
     );
-    // Utilidad de CONTADO (cobrada de contado, sin abonos) = collected − abonos.
-    const contadoProfit = round2(
-      toBig(collectedProfitValue).minus(toBig(abonoCollectedProfitValue)).toNumber(),
-    );
+    const contadoProfit = sumContado((row) => row.cash_profit + row.transfer_profit);
     // Ganancia DEVENGADA del día = contado + crédito íntegro + pedidos.
     const salesProfit = round2(
       toBig(contadoProfit).plus(toBig(newCreditsProfit)).plus(toBig(ordersProfit)).toNumber(),
