@@ -30,7 +30,7 @@ interface LastPurchaseCostRow {
  * `GET /purchases/last-costs` — Por cada producto de la company, el costo de
  * la ÚLTIMA línea de compra en que apareció, tal como la facturó el proveedor.
  *
- * Por qué existe: `products.cost` es el costo ponderado CON el flete
+ * Por qué existe: `products.cost` es el costo de compra CON el flete
  * prorrateado (ver `recalculate-product-costs.helper.ts`). Sugerirlo como
  * costo de una compra nueva infla la factura (el flete se volvería a sumar
  * encima y el proveedor cobraría de más sin que nadie lo note). El

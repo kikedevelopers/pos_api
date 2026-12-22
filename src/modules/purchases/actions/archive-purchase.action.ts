@@ -48,6 +48,7 @@ import {
   findPurchasePayments,
 } from '../internal/purchase-lookups';
 import {
+  hasNewerReceivedPurchase,
   recalcCostFromLastActivePurchase,
   type SkippedChild,
 } from '../internal/recalculate-product-costs.helper';
@@ -186,15 +187,13 @@ export class ArchivePurchaseAction {
           actor,
         );
 
-        // Tras revertir stock, el costo de cada producto afectado debe
-        // recalcularse contra la última compra activa que lo contenga (esta
-        // compra deja de existir como referencia de costo). El `stockBefore`
-        // de la ponderación es el stock YA revertido que el helper lee de la
-        // DB (lockProduct), por lo que NO se pasa stockBeforeOverride —
-        // paridad exacta con placepos `archivePurchase`. Si no hay compra
-        // previa activa, conserva el costo actual pero registra el evento.
+        // Si esta compra era la que mandaba en el costo de un producto, vuelve
+        // al de la compra anterior. Anular una compra vieja no toca el costo.
         const skipped: SkippedChild[] = [];
         for (const productId of affectedProductIds) {
+          if (await hasNewerReceivedPurchase(manager, companyId, productId, Number(purchase.id))) {
+            continue;
+          }
           await recalcCostFromLastActivePurchase({
             manager,
             companyId,

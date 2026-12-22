@@ -53,6 +53,8 @@ import {
   findPurchasePayments,
 } from '../internal/purchase-lookups';
 import {
+  computePurchaseCostByProduct,
+  hasNewerReceivedPurchase,
   recalcCostFromLastActivePurchase,
   recalculateProductCosts,
   type SkippedChild,
@@ -297,6 +299,20 @@ export class UpdatePurchaseAction {
         actor,
       );
 
+      // El flete es parte del costo: si cambia, el costo también.
+      if (purchase.status === PurchaseStatus.RECEIVED) {
+        const lines = await manager.find(PurchaseLine, {
+          where: { purchase_id: String(purchase.id), company_id: String(companyId) },
+        });
+        await this.applyEditedCosts(manager, companyId, {
+          purchase,
+          oldLines: lines,
+          newLines: lines,
+          newTransportCost: newTransportCostBig.toNumber(),
+          actor,
+        });
+      }
+
       this.logger.log({
         event: 'purchase.transport_updated',
         companyId,
@@ -426,41 +442,6 @@ export class UpdatePurchaseAction {
     // 7. Ajuste de inventario diferencial + recálculo de costo, solo si la
     //    compra está RECEIVED.
     if (purchase.status === PurchaseStatus.RECEIVED) {
-      // Snapshot de stockBefore por producto ANTES de aplicar el delta. Para
-      // el promedio ponderado, stockBefore debe representar "stock antes de
-      // que esta compra existiera":
-      //   stockBefore = stockNow_preDelta − oldUnitsDeEstaCompra  (clamp a 0)
-      // Paridad placepos `editPurchase`. unit_qty es la unidad mínima en pos_api
-      // (embalaje informativo), por eso es la magnitud del aporte de stock.
-      const oldUnitsByProduct = new Map<number, Big>();
-      for (const l of oldLines) {
-        const pid = Number(l.product_id);
-        oldUnitsByProduct.set(
-          pid,
-          (oldUnitsByProduct.get(pid) ?? toBig(0)).plus(toBig(l.unit_qty)),
-        );
-      }
-      const snapshotIds = Array.from(
-        new Set([
-          ...oldLines.map((l) => Number(l.product_id)),
-          ...linesData.map((l) => Number(l.product_id)),
-        ]),
-      ).sort((a, b) => a - b);
-      const stockBeforeOverrides = new Map<number, Big>();
-      for (const productId of snapshotIds) {
-        const p = await manager.findOne(Product, {
-          where: { id: String(productId), company_id: String(companyId) },
-          select: { id: true, stock: true },
-        });
-        if (!p) {
-          continue;
-        }
-        const stockNow = toBig(p.stock);
-        const oldUnits = oldUnitsByProduct.get(productId) ?? toBig(0);
-        const base = stockNow.minus(oldUnits);
-        stockBeforeOverrides.set(productId, base.lt(0) ? toBig(0) : base);
-      }
-
       await this.applyInventoryDelta(
         manager,
         companyId,
@@ -477,37 +458,13 @@ export class UpdatePurchaseAction {
         where: { purchase_id: purchase.id, company_id: String(companyId) },
       });
 
-      // Productos que siguen presentes → promedio ponderado con las líneas
-      // actuales. Productos removidos del payload → recálculo contra la última
-      // compra activa que los contenga.
-      const newProductIds = new Set(newLines.map((l) => Number(l.product_id)));
-      const removedProductIds = Array.from(
-        new Set(oldLines.map((l) => Number(l.product_id)).filter((pid) => !newProductIds.has(pid))),
-      ).sort((a, b) => a - b);
-
-      const skipped: SkippedChild[] = [];
-      if (newLines.length > 0) {
-        await recalculateProductCosts(manager, newLines, {
-          eventType: ProductCostHistoryEvent.EDIT,
-          purchaseId: Number(purchase.id),
-          companyId,
-          transportCost: newTransportCostBig.toNumber(),
-          actor: { id: actor.id, fullName: actor.fullName },
-          stockBeforeOverrides,
-        });
-      }
-      for (const productId of removedProductIds) {
-        await recalcCostFromLastActivePurchase({
-          manager,
-          companyId,
-          productId,
-          eventType: ProductCostHistoryEvent.EDIT,
-          currentPurchaseId: Number(purchase.id),
-          actor: { id: actor.id, fullName: actor.fullName },
-          skipped,
-          stockBeforeOverride: stockBeforeOverrides.get(productId),
-        });
-      }
+      await this.applyEditedCosts(manager, companyId, {
+        purchase,
+        oldLines,
+        newLines,
+        newTransportCost: newTransportCostBig.toNumber(),
+        actor,
+      });
     }
 
     // 8. UPDATE Purchase con nuevos totales + invoice metadata + carrier.
@@ -604,6 +561,73 @@ export class UpdatePurchaseAction {
       carrier: carrierOut,
       carrierCredit: carrierCreditOut,
     };
+  }
+
+  /**
+   * Ajusta costos tras editar una compra RECEIVED. Solo toca los productos:
+   *   - cuyo costo en ESTA compra cambió (así, guardar sin cambiar precios no
+   *     pisa un costo corregido a mano), y
+   *   - que no tengan una compra recibida después (esa manda).
+   * Los productos quitados de la compra vuelven al costo de la anterior.
+   * `purchase.transport_cost` debe ser todavía el flete PREVIO a la edición.
+   */
+  private async applyEditedCosts(
+    manager: EntityManager,
+    companyId: number,
+    args: {
+      purchase: Purchase;
+      oldLines: PurchaseLine[];
+      newLines: PurchaseLine[];
+      newTransportCost: number;
+      actor: UpdatePurchaseActor;
+    },
+  ): Promise<void> {
+    const { purchase, oldLines, newLines, newTransportCost } = args;
+    const actor = { id: args.actor.id, fullName: args.actor.fullName };
+    const purchaseId = Number(purchase.id);
+    const oldCosts = computePurchaseCostByProduct(oldLines, Number(purchase.transport_cost));
+    const newCosts = computePurchaseCostByProduct(newLines, newTransportCost);
+
+    const changed = new Set<number>();
+    for (const [productId, cost] of newCosts) {
+      const before = oldCosts.get(productId);
+      if (before && before.eq(cost)) {
+        continue;
+      }
+      if (!(await hasNewerReceivedPurchase(manager, companyId, productId, purchaseId))) {
+        changed.add(productId);
+      }
+    }
+    if (changed.size > 0) {
+      await recalculateProductCosts(manager, newLines, {
+        eventType: ProductCostHistoryEvent.EDIT,
+        purchaseId,
+        companyId,
+        transportCost: newTransportCost,
+        actor,
+        productIds: changed,
+      });
+    }
+
+    const kept = new Set(newLines.map((l) => Number(l.product_id)));
+    const removed = Array.from(
+      new Set(oldLines.map((l) => Number(l.product_id)).filter((id) => !kept.has(id))),
+    ).sort((a, b) => a - b);
+    const skipped: SkippedChild[] = [];
+    for (const productId of removed) {
+      if (await hasNewerReceivedPurchase(manager, companyId, productId, purchaseId)) {
+        continue;
+      }
+      await recalcCostFromLastActivePurchase({
+        manager,
+        companyId,
+        productId,
+        eventType: ProductCostHistoryEvent.EDIT,
+        currentPurchaseId: purchaseId,
+        actor,
+        skipped,
+      });
+    }
   }
 
   /**

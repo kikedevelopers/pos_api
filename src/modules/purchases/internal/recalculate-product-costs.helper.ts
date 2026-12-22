@@ -16,13 +16,29 @@ import {
 } from '@/modules/product-history/entities/product-cost-history.entity';
 import { ProductPriceHistory } from '@/modules/product-history/entities/product-price-history.entity';
 
-import { Purchase, PurchaseStatus } from '../entities/purchase.entity';
+import { PurchaseStatus } from '../entities/purchase.entity';
 import { PurchaseLine } from '../entities/purchase-line.entity';
 
 /**
- * Maquinaria de costeo por compra (promedio ponderado) — PORTE de
- * `placepos/src/main/database/purchaseReceiveOperations.ts`, ya con flete
- * integrado. Adaptaciones obligatorias para el cloud multi-tenant:
+ * Maquinaria de costeo por compra (ÚLTIMO COSTO, con flete).
+ *
+ * ==========================================================================
+ * REGLA DE NEGOCIO — NO VOLVER A PROMEDIAR
+ * ==========================================================================
+ *
+ * El costo de un producto es el costo de la ÚLTIMA compra recibida que lo
+ * contiene (+ flete prorrateado). NO se pondera con el stock que quedaba ni
+ * con el costo anterior. Antes había promedio ponderado y los clientes lo
+ * reportaban como "el costo no se actualiza" (compró a 145.000 y quedaba en
+ * 143.547,01).
+ *
+ * Corolario: editar o anular una compra VIEJA no puede pisar el costo de una
+ * compra recibida DESPUÉS (ver `hasNewerReceivedPurchase`).
+ *
+ * Blindado por `test/purchase-receive-cost.e2e-spec.ts`.
+ *
+ * Porte de `placepos/src/main/database/purchaseReceiveOperations.ts`.
+ * Adaptaciones obligatorias para el cloud multi-tenant:
  *
  *   (a) MULTI-TENANT: `company_id` en TODO find/lock/insert/update. Los locks
  *       pessimistic_write filtran `company_id` y ordenan por id ASC
@@ -41,11 +57,11 @@ import { PurchaseLine } from '../entities/purchase-line.entity';
  * (ver mark-purchase-received / archive / update actions, todos con
  * `packaging_value: 1`). Por eso aquí el "peso" de cada línea es `unit_qty`:
  * es la única magnitud coherente con el stock que realmente cambia, y por
- * tanto la única que hace correcto el promedio ponderado. Replicar
+ * tanto la única que hace correcto el costo por unidad mínima. Replicar
  * `packaging_qty × packaging_value` desalinearía el costo respecto al stock.
  *
  * Base de costo intacta: `line.subtotal` (sin IVA), igual que placepos.
- * El flete se SUMA al costo base por unidad mínima ANTES de la ponderación.
+ * El flete se SUMA al costo base por unidad mínima.
  */
 
 /** Razón por la que un hijo no recibió propagación de costo. */
@@ -81,12 +97,10 @@ export interface RecalcOptions {
   transportCost: number;
   actor: RecalcActor;
   /**
-   * Override de `stockBefore` por producto (id → Big). En edición de compra
-   * RECEIVED los deltas de stock ya fueron aplicados, así que el stock leído
-   * de la DB es el posterior; aquí pasamos el anterior al delta para preservar
-   * la ponderación correcta.
+   * Si viene, solo se recalculan estos productos (el flete se sigue
+   * prorrateando sobre TODAS las líneas). Lo usa la edición de compra.
    */
-  stockBeforeOverrides?: Map<number, Big>;
+  productIds?: ReadonlySet<number>;
 }
 
 /**
@@ -146,35 +160,34 @@ function computeFletePorUdMin(
   return transportCost.div(sigmaPeso);
 }
 
-function sumStockDelta(lines: PurchaseLine[]): Big {
-  let total = new Big(0);
+/**
+ * Costo por unidad MÍNIMA (con flete) que ESTA compra le asigna a cada
+ * producto. Omite los productos sin unidades o subtotal que costear.
+ */
+export function computePurchaseCostByProduct(
+  lines: PurchaseLine[],
+  transportCost: number,
+): Map<number, Big> {
+  const fletePorUdMin = computeFletePorUdMin(lines, toBig(transportCost));
+  const linesByProduct = new Map<number, PurchaseLine[]>();
   for (const line of lines) {
-    const qty = computeStockDelta(line);
-    if (qty.gt(0)) {
-      total = total.plus(qty);
+    if (line.product_id === null) {
+      continue;
+    }
+    const productId = Number(line.product_id);
+    const list = linesByProduct.get(productId) ?? [];
+    list.push(line);
+    linesByProduct.set(productId, list);
+  }
+
+  const costs = new Map<number, Big>();
+  for (const [productId, productLines] of linesByProduct) {
+    const baseMin = computePurchaseUnitMinCost(productLines);
+    if (baseMin) {
+      costs.set(productId, baseMin.plus(fletePorUdMin));
     }
   }
-  return total;
-}
-
-interface WeightedArgs {
-  stockBefore: Big;
-  costBefore: Big;
-  deltaUnits: Big;
-  costPurchase: Big;
-}
-
-function weightedAverageCost(args: WeightedArgs): Big {
-  const { stockBefore, costBefore, deltaUnits, costPurchase } = args;
-  if (stockBefore.lte(0) || costBefore.lte(0)) {
-    return costPurchase;
-  }
-  const numerator = stockBefore.times(costBefore).plus(deltaUnits.times(costPurchase));
-  const denominator = stockBefore.plus(deltaUnits);
-  if (denominator.lte(0)) {
-    return costPurchase;
-  }
-  return numerator.div(denominator);
+  return costs;
 }
 
 /**
@@ -240,7 +253,7 @@ interface ApplyCostArgs {
  * sale_price intacto) y registra cost-history + price-history en la misma
  * transacción. Si cost_after === cost_before (a 2 decimales) no se inserta nada.
  *
- * Respeta el CHECK `cost >= 0`: el promedio ponderado de costos no-negativos
+ * Respeta el CHECK `cost >= 0`: un costo de compra no-negativo
  * nunca produce negativos, pero clampeamos a 0 defensivamente.
  */
 async function applyCostChange(args: ApplyCostArgs): Promise<void> {
@@ -359,9 +372,8 @@ interface PropagateChildrenArgs {
 }
 
 /**
- * Propaga el costo recién ponderado a los hijos (combos derivados): el cost
- * del hijo es `parentCostMin × child.pkg.value`. NO se aplica promedio
- * ponderado al hijo (sería doble ponderación). Multi-tenant en todo acceso.
+ * Propaga el costo recién asignado a los hijos (combos derivados): el cost
+ * del hijo es `parentCostMin × child.pkg.value`. Multi-tenant en todo acceso.
  */
 async function propagateToChildren(args: PropagateChildrenArgs): Promise<void> {
   const { manager, companyId, parentId, parentCostMin, eventType, purchaseId, actor, skipped } =
@@ -576,47 +588,30 @@ export async function recordManualCostEditHistory(args: {
 }
 
 /**
- * Recalcula `Product.cost` con promedio ponderado a partir de las líneas de
- * una compra. Multi-tenant en TODO acceso a DB.
+ * Asigna a `Product.cost` el costo de ESTA compra. Multi-tenant en TODO acceso
+ * a DB.
  *
- * Flujo por producto: cost_before (empaque) → cost_before_min (÷ pkg.value)
- * → ponderación con flete sumado → cost_new_min → cost_new (× pkg.value)
- * → persistido en Product.cost. Propaga a hijos y registra historial.
+ * Flujo por producto: Σ subtotal / Σ unidades (+ flete) = costo por unidad
+ * mínima → × pkg.value → Product.cost. Propaga a presentaciones y combos y
+ * registra historial.
  */
 export async function recalculateProductCosts(
   manager: EntityManager,
   lines: PurchaseLine[],
   options: RecalcOptions,
 ): Promise<RecalcResult> {
-  const linesByProduct = new Map<number, PurchaseLine[]>();
-  for (const line of lines) {
-    if (line.product_id === null) {
-      continue;
-    }
-    const productId = Number(line.product_id);
-    const list = linesByProduct.get(productId) ?? [];
-    list.push(line);
-    linesByProduct.set(productId, list);
-  }
-
   const skipped: SkippedChild[] = [];
-
-  // Flete por unidad mínima, uniforme para TODA la compra (sigmaPeso sobre el
-  // arg `lines` completo). Sin redondear hasta el costo final.
-  const fletePorUdMin = computeFletePorUdMin(lines, toBig(options.transportCost ?? 0));
+  const costs = computePurchaseCostByProduct(lines, options.transportCost ?? 0);
 
   // Orden ASC por productId: anti-deadlock al lockear productos concurrentes.
-  const sortedEntries = Array.from(linesByProduct.entries()).sort((a, b) => a[0] - b[0]);
+  const productIds = Array.from(costs.keys())
+    .filter((id) => options.productIds?.has(id) ?? true)
+    .sort((a, b) => a - b);
 
-  for (const [productId, productLines] of sortedEntries) {
-    const baseMin = computePurchaseUnitMinCost(productLines);
-    if (!baseMin) {
-      continue;
-    }
-    const purchaseUnitMinCost = baseMin.plus(fletePorUdMin);
-
+  for (const productId of productIds) {
+    const costNewMin = costs.get(productId);
     const product = await lockProduct(manager, options.companyId, productId);
-    if (!product) {
+    if (!product || !costNewMin) {
       continue;
     }
 
@@ -626,26 +621,12 @@ export async function recalculateProductCosts(
       product.packaging_id,
     );
 
-    const stockBefore = options.stockBeforeOverrides?.get(productId) ?? toBig(product.stock);
-    const costBefore = toBig(product.cost);
-    const costBeforeMin = costBefore.div(parentPkgValue);
-    const totalUnits = sumStockDelta(productLines);
-
-    const costNewMin = weightedAverageCost({
-      stockBefore,
-      costBefore: costBeforeMin,
-      deltaUnits: totalUnits,
-      costPurchase: purchaseUnitMinCost,
-    });
-
-    const costAfter = costNewMin.times(parentPkgValue);
-
     await applyCostChange({
       manager,
       companyId: options.companyId,
       product,
-      costBefore,
-      costAfter,
+      costBefore: toBig(product.cost),
+      costAfter: costNewMin.times(parentPkgValue),
       derivedFrom: ProductCostHistoryDerivedFrom.PURCHASE,
       eventType: options.eventType,
       purchaseId: options.purchaseId,
@@ -670,13 +651,48 @@ export async function recalculateProductCosts(
   await propagateComponentCostToCombos({
     manager,
     companyId: options.companyId,
-    componentId: [...linesByProduct.keys()],
+    componentId: productIds,
     actor: options.actor,
     eventType: options.eventType,
     purchaseId: options.purchaseId,
   });
 
   return { skipped };
+}
+
+/**
+ * Momento en que una compra puso su costo: su movimiento de recepción; si no
+ * tiene (compras migradas), la fecha de recepción o de creación.
+ */
+const RECEIVED_MOMENT = (alias: string): string => `COALESCE(
+  (SELECT MIN(m.created_at) FROM inventory_movements m
+    WHERE m.company_id = ${alias}.company_id AND m.reference_type = 'purchase'
+      AND m.reference_id = ${alias}.id AND m.reason = 'PURCHASE_RECEIVE'),
+  ${alias}.received_at, ${alias}.created_at)`;
+
+/**
+ * ¿Hay una compra activa RECIBIDA DESPUÉS de `purchaseId` que contenga el
+ * producto? Si la hay, el costo vigente es el de ella y editar/anular la vieja
+ * no debe tocarlo.
+ */
+export async function hasNewerReceivedPurchase(
+  manager: EntityManager,
+  companyId: number,
+  productId: number,
+  purchaseId: number,
+): Promise<boolean> {
+  const rows = await manager.query<unknown[]>(
+    `SELECT 1
+       FROM purchases p
+       INNER JOIN purchase_lines pl ON pl.purchase_id = p.id AND pl.company_id = p.company_id
+       INNER JOIN purchases c ON c.id = $3 AND c.company_id = p.company_id
+      WHERE p.company_id = $1 AND pl.product_id = $2 AND p.id <> c.id
+        AND p.is_deleted = false AND p.status = $4
+        AND (${RECEIVED_MOMENT('p')}, p.id) > (${RECEIVED_MOMENT('c')}, c.id)
+      LIMIT 1`,
+    [String(companyId), String(productId), String(purchaseId), PurchaseStatus.RECEIVED],
+  );
+  return rows.length > 0;
 }
 
 interface RecalcFromLastActiveArgs {
@@ -687,16 +703,14 @@ interface RecalcFromLastActiveArgs {
   currentPurchaseId: number;
   actor: RecalcActor;
   skipped: SkippedChild[];
-  /** Override de stock previo (mismo patrón que stockBeforeOverrides). */
-  stockBeforeOverride?: Big;
 }
 
 /**
- * Recalcula el costo a partir de la última compra activa que contenga el
- * producto (status=RECEIVED, is_deleted=false, id != current, misma company).
- * Si existe, promedio ponderado contra el stock que quede; si no, conserva el
- * costo actual pero igual registra el evento para auditoría. Se usa en archive
- * y en edit cuando un producto pierde su línea en la compra.
+ * Devuelve el costo al de la última compra activa que contenga el producto
+ * (status=RECEIVED, is_deleted=false, id != current, misma company). Si no hay
+ * ninguna, conserva el costo actual. Se usa al anular y cuando una edición
+ * quita el producto de la compra; el caller debe descartar antes el caso de
+ * que la compra actual NO fuera la última (`hasNewerReceivedPurchase`).
  */
 export async function recalcCostFromLastActivePurchase(
   args: RecalcFromLastActiveArgs,
@@ -709,44 +723,19 @@ export async function recalcCostFromLastActivePurchase(
 
   const parentPkgValue = await loadPackagingValue(manager, companyId, product.packaging_id);
   const costBefore = toBig(product.cost);
-  const costBeforeMin = costBefore.div(parentPkgValue);
-  const stockBefore = args.stockBeforeOverride ?? toBig(product.stock);
 
-  const lastActive = await findLastActivePurchaseLines(
-    manager,
-    companyId,
-    productId,
-    currentPurchaseId,
-  );
-  let costAfterMin: Big = costBeforeMin;
-  if (lastActive && lastActive.lines.length > 0) {
-    const baseMin = computePurchaseUnitMinCost(lastActive.lines);
-    if (baseMin) {
-      // Reprorrateo del flete de ESA compra: sigmaPeso sobre SUS líneas
-      // (allLines), no las de la compra actual. Paridad con RECEIVE/EDIT.
-      const fletePorUdMin = computeFletePorUdMin(
-        lastActive.allLines,
-        toBig(lastActive.transportCost),
-      );
-      const purchaseUnitMinCost = baseMin.plus(fletePorUdMin);
-      const units = sumStockDelta(lastActive.lines);
-      costAfterMin = weightedAverageCost({
-        stockBefore,
-        costBefore: costBeforeMin,
-        deltaUnits: units,
-        costPurchase: purchaseUnitMinCost,
-      });
-    }
-  }
-
-  const costAfter = costAfterMin.times(parentPkgValue);
+  const lastActive = await findLastActivePurchase(manager, companyId, productId, currentPurchaseId);
+  const costAfterMin =
+    (lastActive &&
+      computePurchaseCostByProduct(lastActive.lines, lastActive.transportCost).get(productId)) ||
+    costBefore.div(parentPkgValue);
 
   await applyCostChange({
     manager,
     companyId,
     product,
     costBefore,
-    costAfter,
+    costAfter: costAfterMin.times(parentPkgValue),
     derivedFrom: ProductCostHistoryDerivedFrom.PURCHASE,
     eventType,
     purchaseId: currentPurchaseId,
@@ -775,47 +764,38 @@ export async function recalcCostFromLastActivePurchase(
 }
 
 interface LastActivePurchase {
-  /** Líneas del PRODUCTO en la última compra activa (para baseMin y units). */
-  lines: PurchaseLine[];
   /** Flete de esa compra (para reprorrateo). */
   transportCost: number;
-  /** TODAS las líneas de la compra (para sigmaPeso del flete). */
-  allLines: PurchaseLine[];
+  /** TODAS las líneas de la compra (el flete se prorratea sobre todas). */
+  lines: PurchaseLine[];
 }
 
 /**
  * Halla la última compra activa (RECEIVED, no borrada, distinta de la actual,
  * misma company) que contenga el producto, y trae su flete + todas sus líneas.
  */
-async function findLastActivePurchaseLines(
+async function findLastActivePurchase(
   manager: EntityManager,
   companyId: number,
   productId: number,
   excludePurchaseId: number,
 ): Promise<LastActivePurchase | null> {
-  const lastPurchase = await manager
-    .createQueryBuilder(Purchase, 'p')
-    .innerJoin(PurchaseLine, 'pl', 'pl.purchase_id = p.id')
-    .where('pl.product_id = :productId', { productId: String(productId) })
-    .andWhere('p.company_id = :companyId', { companyId: String(companyId) })
-    .andWhere('p.id != :excludeId', { excludeId: String(excludePurchaseId) })
-    .andWhere('p.is_deleted = false')
-    .andWhere('p.status = :status', { status: PurchaseStatus.RECEIVED })
-    .orderBy('p.received_at', 'DESC')
-    .addOrderBy('p.id', 'DESC')
-    .select('p.id', 'id')
-    .addSelect('p.transport_cost', 'transport_cost')
-    .getRawOne<{ id: string; transport_cost: number | string | null }>();
-  if (!lastPurchase) {
+  const rows = await manager.query<{ id: string; transport_cost: string | null }[]>(
+    `SELECT p.id, p.transport_cost
+       FROM purchases p
+      WHERE p.company_id = $1 AND p.id <> $3 AND p.is_deleted = false AND p.status = $4
+        AND EXISTS (SELECT 1 FROM purchase_lines pl
+                     WHERE pl.purchase_id = p.id AND pl.company_id = $1 AND pl.product_id = $2)
+      ORDER BY ${RECEIVED_MOMENT('p')} DESC, p.id DESC
+      LIMIT 1`,
+    [String(companyId), String(productId), String(excludePurchaseId), PurchaseStatus.RECEIVED],
+  );
+  const last = rows[0];
+  if (!last) {
     return null;
   }
-  const allLines = await manager.find(PurchaseLine, {
-    where: { purchase_id: String(lastPurchase.id), company_id: String(companyId) },
+  const lines = await manager.find(PurchaseLine, {
+    where: { purchase_id: String(last.id), company_id: String(companyId) },
   });
-  const lines = allLines.filter((l) => Number(l.product_id) === productId);
-  return {
-    lines,
-    transportCost: Number(lastPurchase.transport_cost ?? 0),
-    allLines,
-  };
+  return { lines, transportCost: Number(last.transport_cost ?? 0) };
 }
