@@ -10,6 +10,7 @@ import {
 import { DataSource } from 'typeorm';
 
 import { ProductImageStorageService } from '@/modules/product-images/product-image-storage.service';
+import { PushNotificationsService } from '@/modules/push-notifications/push-notifications.service';
 import type { AuthUser } from '@/common/types/jwt-payload.type';
 import { PresenceTracker } from '@/modules/realtime/presence.tracker';
 import { RealtimeGateway } from '@/modules/realtime/realtime.gateway';
@@ -195,7 +196,12 @@ const previewOf = (row: SummaryRow): string => {
   return row.thread_root_id ? `En hilo: ${text}`.slice(0, PREVIEW_LENGTH) : text;
 };
 
-const contentPreview = (row: SummaryRow): string => {
+const contentPreview = (
+  row: Pick<
+    SummaryRow,
+    'body' | 'deleted_at' | 'attachment_name' | 'attachment_mime' | 'shared_document'
+  >,
+): string => {
   if (row.deleted_at) {
     return DELETED_MESSAGE_TEXT;
   }
@@ -222,6 +228,7 @@ export class TeamChatService implements OnModuleInit {
     private readonly storage: ProductImageStorageService,
     private readonly files: ChatFileUrlSigner,
     private readonly documents: SharedDocumentsReader,
+    private readonly push: PushNotificationsService,
   ) {}
 
   private view(row: MessageRow): TeamMessageView {
@@ -515,6 +522,8 @@ export class TeamChatService implements OnModuleInit {
     const attachment = upload
       ? await this.storeFile(team.root_company_id, userId, input, upload)
       : null;
+    // Un reintento de algo ya guardado no vuelve a sonar en el teléfono.
+    let is_new = false;
     const [low, high] = userId < peerId ? [userId, peerId] : [peerId, userId];
 
     const save = this.dataSource.transaction(async (manager) => {
@@ -562,6 +571,7 @@ export class TeamChatService implements OnModuleInit {
         }
         return existing;
       }
+      is_new = true;
       await manager.query(
         `UPDATE team_conversations
             SET last_message_id = GREATEST(COALESCE(last_message_id, 0), $2)
@@ -597,7 +607,23 @@ export class TeamChatService implements OnModuleInit {
       await this.storage.remove(attachment.path);
     }
 
-    this.notify([userId, peerId], { from_user_id: userId, to_user_id: peerId, reason: 'message' });
+    this.notify([userId, peerId], {
+      from_user_id: userId,
+      to_user_id: peerId,
+      reason: 'message',
+      message_id: Number(message.id),
+      thread_root_id: rootId,
+    });
+    if (is_new) {
+      // Sin esperar: el mensaje ya está guardado y el aviso no lo puede tumbar.
+      void this.push.notifyTeamMessage({
+        recipient_user_id: peerId,
+        sender_user_id: userId,
+        sender_name: team.members.find((member) => member.user_id === userId)?.name ?? 'Chats',
+        preview: `${rootId === null ? '' : 'En hilo: '}${contentPreview(message)}`,
+        thread_root_id: rootId,
+      });
+    }
     return this.view(message);
   }
 

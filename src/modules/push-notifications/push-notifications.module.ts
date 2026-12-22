@@ -11,7 +11,7 @@ import { PushNotificationsService } from './push-notifications.service';
 /**
  * Módulo `push-notifications` — avisos push de la PWA (Web Push / VAPID).
  * Exporta el servicio para que los módulos que generan avisos (pedidos del
- * agente) los envíen.
+ * agente y chat del equipo) los envíen.
  */
 @Module({
   imports: [TypeOrmModule.forFeature([PushSubscriptionEntity]), RolesModule],

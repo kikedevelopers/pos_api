@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 
 import { ProductImagesModule } from '@/modules/product-images/product-images.module';
 import { PurchasesModule } from '@/modules/purchases/purchases.module';
+import { PushNotificationsModule } from '@/modules/push-notifications/push-notifications.module';
 import { RealtimeModule } from '@/modules/realtime/realtime.module';
 import { RolesModule } from '@/modules/roles/roles.module';
 import { SalesModule } from '@/modules/sales/sales.module';
@@ -16,7 +17,14 @@ import { TeamChatPurge } from './team-chat.purge';
 import { TeamChatService } from './team-chat.service';
 
 @Module({
-  imports: [ProductImagesModule, RealtimeModule, RolesModule, SalesModule, PurchasesModule],
+  imports: [
+    ProductImagesModule,
+    PushNotificationsModule,
+    RealtimeModule,
+    RolesModule,
+    SalesModule,
+    PurchasesModule,
+  ],
   controllers: [TeamChatController, TeamChatFilesController],
   providers: [
     TeamChatService,

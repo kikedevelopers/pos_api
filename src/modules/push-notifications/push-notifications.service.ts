@@ -10,8 +10,10 @@ import type { SavePushSubscriptionDto } from './dto/push-subscription.dto';
 import { PushSubscriptionEntity } from './entities/push-subscription.entity';
 import {
   buildAgentOrderPush,
+  buildTeamMessagePush,
   isGoneSubscription,
   type AgentOrderPush,
+  type TeamMessagePush,
 } from './internal/push-message';
 import { WebPushSender } from './internal/web-push.sender';
 
@@ -28,10 +30,13 @@ interface AudienceRow {
   is_owner: boolean;
 }
 
+/** Un mensaje vale la pena aunque el teléfono vuelva a tener señal horas después. */
+export const CHAT_PUSH_TTL_SECONDS = 24 * 60 * 60;
+
 /**
  * Notificaciones push de la PWA. Guarda las suscripciones de cada dispositivo y
- * envía los avisos de los pedidos del agente al MISMO público que los ve en la
- * campana:
+ * envía los mensajes del chat del equipo (a quien los recibe) y los avisos de
+ * los pedidos del agente al MISMO público que los ve en la campana:
  *   - quien está en ese negocio con nivel administrador, y
  *   - el DUEÑO, aunque esté parado en otra de sus sucursales.
  * Todo es best-effort: un envío fallido nunca rompe la operación del pedido.
@@ -112,6 +117,38 @@ export class PushNotificationsService {
   }
 
   /**
+   * Avisa un mensaje del chat en TODOS los dispositivos del destinatario, esté
+   * en el negocio que esté (el chat es de toda la organización). Quien llama ya
+   * validó que puede escribirle.
+   */
+  async notifyTeamMessage(event: TeamMessagePush): Promise<void> {
+    if (!this.sender.enabled) {
+      return;
+    }
+    try {
+      const rows = await this.repo.query<AudienceRow[]>(
+        `SELECT id, user_id, company_id, endpoint, p256dh, auth
+           FROM push_subscriptions WHERE user_id = $1`,
+        [event.recipient_user_id],
+      );
+      await Promise.all(
+        rows.map((row) =>
+          this.deliver(
+            row,
+            JSON.stringify(buildTeamMessagePush(event, Number(row.company_id))),
+            CHAT_PUSH_TTL_SECONDS,
+          ),
+        ),
+      );
+    } catch (error) {
+      this.logger.warn(
+        { err: error, recipientId: event.recipient_user_id },
+        'No pude enviar la notificación push del mensaje.',
+      );
+    }
+  }
+
+  /**
    * Suscripciones a las que les toca el aviso: las del negocio con nivel
    * administrador y las de sus dueños activos (estén en el negocio que estén).
    */
@@ -159,9 +196,9 @@ export class PushNotificationsService {
     return allowed;
   }
 
-  private async deliver(row: AudienceRow, payload: string): Promise<void> {
+  private async deliver(row: AudienceRow, payload: string, ttlSeconds?: number): Promise<void> {
     try {
-      await this.sender.send(row, payload);
+      await this.sender.send(row, payload, ttlSeconds);
       await this.repo.update({ id: row.id }, { last_success_at: new Date() });
     } catch (error) {
       const statusCode = (error as { statusCode?: unknown }).statusCode;

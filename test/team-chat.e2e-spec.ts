@@ -7,6 +7,7 @@ import {
 import type { DataSource } from 'typeorm';
 
 import type { ProductImageStorageService } from '@/modules/product-images/product-image-storage.service';
+import type { PushNotificationsService } from '@/modules/push-notifications/push-notifications.service';
 import type { AuthUser } from '@/common/types/jwt-payload.type';
 import type { PresenceTracker } from '@/modules/realtime/presence.tracker';
 import type { RealtimeGateway } from '@/modules/realtime/realtime.gateway';
@@ -45,6 +46,7 @@ describe('Chats del equipo (e2e, pos_db)', () => {
   let documents: SharedDocumentsReader;
   let viewer: SharedDocumentViewer;
   const emit = jest.fn();
+  const notifyTeamMessage = jest.fn(async () => undefined);
   const bucket = new Map<string, Buffer>();
   const storage = {
     upload: jest.fn(async (p: { objectName: string; buffer: Buffer }) => {
@@ -125,6 +127,7 @@ describe('Chats del equipo (e2e, pos_db)', () => {
       (documents = new SharedDocumentsReader(ds, {
         execute: async () => permissions,
       } as unknown as ResolveEffectivePermissionsAction)),
+      { notifyTeamMessage } as unknown as PushNotificationsService,
     );
     const sales = new FindSaleAction(ds.getRepository(SaleInvoice));
     const purchases = new FindPurchaseAction(ds.getRepository(Purchase));
@@ -443,6 +446,55 @@ describe('Chats del equipo (e2e, pos_db)', () => {
     expect(await ds!.query('SELECT 1 FROM team_messages WHERE id = $1', [old.id])).toHaveLength(0);
     expect(bucket.has(attachment_path)).toBe(false);
     expect((await lastFrom(owner_id, seller_id)).id).toBe(recent.id);
+  });
+
+  describe('notificación push al destinatario', () => {
+    itDb('avisa solo a quien recibe, con el nombre de quien escribe', async () => {
+      notifyTeamMessage.mockClear();
+      await send(cashier_id, seller_id, 'llegó el café', 'push-uno-000001');
+      expect(notifyTeamMessage.mock.calls).toEqual([
+        [
+          {
+            recipient_user_id: seller_id,
+            sender_user_id: cashier_id,
+            sender_name: 'Cajera',
+            preview: 'llegó el café',
+            thread_root_id: null,
+          },
+        ],
+      ]);
+    });
+
+    itDb('un reintento de lo mismo no vuelve a sonar', async () => {
+      await send(cashier_id, seller_id, 'una vez', 'push-dos-000001');
+      notifyTeamMessage.mockClear();
+      await send(cashier_id, seller_id, 'una vez', 'push-dos-000001');
+      expect(notifyTeamMessage).not.toHaveBeenCalled();
+    });
+
+    itDb('una respuesta lleva su hilo', async () => {
+      const root = await send(cashier_id, seller_id, 'pregunta', 'push-raiz-00001');
+      notifyTeamMessage.mockClear();
+      await service.send(main_id, seller_id, cashier_id, {
+        body: 'respuesta',
+        client_message_id: 'push-resp-00001',
+        thread_root_id: root.id,
+      });
+      expect(notifyTeamMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          recipient_user_id: cashier_id,
+          preview: 'En hilo: respuesta',
+          thread_root_id: root.id,
+        }),
+      );
+    });
+
+    itDb('un envío rechazado no avisa', async () => {
+      notifyTeamMessage.mockClear();
+      await expect(send(cashier_id, outsider_id, 'hola')).rejects.toThrow();
+      await expect(send(cashier_id, seller_id, '')).rejects.toThrow(BadRequestException);
+      expect(notifyTeamMessage).not.toHaveBeenCalled();
+    });
   });
 
   itDb('quitar el acceso lo saca del chat al instante', async () => {
