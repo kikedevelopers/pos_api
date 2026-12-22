@@ -39,6 +39,7 @@ import {
   type TeamSearchResult,
   type TeamMessagesPage,
   type TeamMessageView,
+  type TeamThreadView,
   type TeamChatSettings,
 } from './team-chat.service';
 
@@ -122,6 +123,29 @@ export class TeamChatController {
     @CurrentUser() user: AuthUser,
   ): Promise<TeamMessagesPage> {
     return this.chat.messages(companyId, user.user_id, peerId, query.before_id);
+  }
+
+  @Get('contacts/:user_id/threads/:root_id')
+  @ApiOperation({ summary: 'Un mensaje y las respuestas de su hilo.' })
+  thread(
+    @Param('user_id', ParseIntPipe) peerId: number,
+    @Param('root_id', ParseIntPipe) rootId: number,
+    @CurrentCompany() companyId: number,
+    @CurrentUser() user: AuthUser,
+  ): Promise<TeamThreadView> {
+    return this.chat.thread(companyId, user.user_id, peerId, rootId);
+  }
+
+  @Post('contacts/:user_id/threads/:root_id/read')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  markThreadRead(
+    @Param('user_id', ParseIntPipe) peerId: number,
+    @Param('root_id', ParseIntPipe) rootId: number,
+    @Body() body: MarkTeamChatReadDto,
+    @CurrentCompany() companyId: number,
+    @CurrentUser() user: AuthUser,
+  ): Promise<void> {
+    return this.chat.markThreadRead(companyId, user.user_id, peerId, rootId, body.up_to_id);
   }
 
   @Get('contacts/:user_id/files')

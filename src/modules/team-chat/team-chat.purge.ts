@@ -52,10 +52,16 @@ export class TeamChatPurge {
     let total = 0;
     let lastId = '0';
     for (;;) {
+      // Una respuesta vence con el mensaje que abrió su hilo, aunque sea reciente.
       const rows = await this.dataSource.query<ExpiredRow[]>(
-        `SELECT id, attachment_path FROM team_messages
-          WHERE id > $1 AND created_at <= now() - interval '${TEAM_CHAT_RETENTION_DAYS} days'
-          ORDER BY id
+        `SELECT m.id, m.attachment_path FROM team_messages m
+          WHERE m.id > $1
+            AND (m.created_at <= now() - interval '${TEAM_CHAT_RETENTION_DAYS} days'
+              OR EXISTS (SELECT 1 FROM team_messages root WHERE root.id = m.thread_root_id
+                   AND root.created_at <= now() - interval '${TEAM_CHAT_RETENTION_DAYS} days')
+              OR (m.thread_root_id IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM team_messages root WHERE root.id = m.thread_root_id)))
+          ORDER BY m.id
           LIMIT ${PURGE_BATCH_SIZE}`,
         [lastId],
       );
@@ -77,6 +83,10 @@ export class TeamChatPurge {
       }
     }
     if (total > 0) {
+      await this.dataSource.query(
+        `DELETE FROM team_thread_reads t
+          WHERE NOT EXISTS (SELECT 1 FROM team_messages m WHERE m.id = t.root_message_id)`,
+      );
       await this.dataSource.query(
         `UPDATE team_conversations c SET last_message_id =
            (SELECT max(m.id) FROM team_messages m WHERE m.conversation_id = c.id)

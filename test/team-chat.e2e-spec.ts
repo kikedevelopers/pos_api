@@ -746,6 +746,203 @@ describe('Chats del equipo (e2e, pos_db)', () => {
     });
   });
 
+  describe('hilos', () => {
+    const reply = (
+      from: number,
+      to: number,
+      root: number,
+      body: string,
+      key = `t-${Math.random()}`.replace('.', '-').slice(0, 40),
+    ) => service.send(main_id, from, to, { body, client_message_id: key, thread_root_id: root });
+
+    const thread = (me: number, peer: number, root: number) =>
+      service.thread(main_id, me, peer, root);
+    const summaryOf = async (me: number, peer: number, root: number) =>
+      (await service.messages(main_id, me, peer)).messages.find((m) => m.id === root)!.thread;
+    const unread = () => service.unreadCount(branch_id, seller_id);
+
+    itDb('la respuesta queda en el hilo y no en la conversación', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      const answer = await reply(seller_id, cashier_id, root.id, 'respuesta');
+
+      expect(answer.thread_root_id).toBe(root.id);
+      const page = await service.messages(main_id, cashier_id, seller_id);
+      expect(page.messages.map((m) => m.id)).not.toContain(answer.id);
+      expect(await summaryOf(cashier_id, seller_id, root.id)).toMatchObject({
+        reply_count: 1,
+        unread_count: 1,
+      });
+      const open = await thread(cashier_id, seller_id, root.id);
+      expect(open.root.body).toBe('raíz');
+      expect(open.replies.map((m) => m.body)).toEqual(['respuesta']);
+    });
+
+    itDb('la lista de chats muestra la respuesta como "En hilo"', async () => {
+      const root = await send(cashier_id, seller_id, 'pregunta');
+      await reply(cashier_id, seller_id, root.id, 'detalle');
+
+      const contact = (await service.contacts(branch_id, seller_id)).find(
+        (c) => c.user_id === cashier_id,
+      )!;
+      expect(contact.last_message?.preview).toBe('En hilo: detalle');
+    });
+
+    itDb('leer la conversación NO da por leído el hilo', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      await service.markRead(branch_id, seller_id, cashier_id, root.id);
+      const before = await unread();
+      const answer = await reply(cashier_id, seller_id, root.id, 'sin abrir');
+      const later = await send(cashier_id, seller_id, 'en la conversación');
+
+      await service.markRead(branch_id, seller_id, cashier_id, later.id);
+      expect(await unread()).toBe(before + 1);
+      expect((await thread(cashier_id, seller_id, root.id)).peer_last_read_id).toBe(0);
+
+      await service.markThreadRead(branch_id, seller_id, cashier_id, root.id, answer.id);
+      expect(await unread()).toBe(before);
+      expect(await summaryOf(seller_id, cashier_id, root.id)).toMatchObject({ unread_count: 0 });
+      expect((await thread(cashier_id, seller_id, root.id)).peer_last_read_id).toBe(answer.id);
+    });
+
+    itDb('avisa qué hilos tienen respuestas sin leer, el más reciente primero', async () => {
+      const older = await send(cashier_id, seller_id, 'hilo uno');
+      const newer = await send(cashier_id, seller_id, 'hilo dos');
+      await reply(cashier_id, seller_id, newer.id, 'b');
+      const last = await reply(cashier_id, seller_id, older.id, 'a');
+      const ids = async () =>
+        (await service.messages(branch_id, seller_id, cashier_id)).unread_thread_ids;
+
+      expect((await ids()).slice(0, 2)).toEqual([older.id, newer.id]);
+      // Lo propio nunca cuenta como sin leer.
+      expect(
+        (await service.messages(main_id, cashier_id, seller_id)).unread_thread_ids,
+      ).not.toContain(older.id);
+
+      await service.markThreadRead(branch_id, seller_id, cashier_id, older.id, last.id);
+      expect(await ids()).not.toContain(older.id);
+      expect(await ids()).toContain(newer.id);
+    });
+
+    itDb('responder en un hilo no da por leída la conversación', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      await send(cashier_id, seller_id, 'pendiente');
+      const before = await unread();
+
+      await reply(seller_id, cashier_id, root.id, 'contesto en el hilo');
+
+      expect(await unread()).toBe(before);
+    });
+
+    itDb('marcar leído un hilo no pasa de sus propias respuestas', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      const answer = await reply(cashier_id, seller_id, root.id, 'una');
+      const outside = await send(cashier_id, seller_id, 'fuera');
+
+      await service.markThreadRead(branch_id, seller_id, cashier_id, root.id, outside.id);
+
+      expect((await thread(cashier_id, seller_id, root.id)).peer_last_read_id).toBe(answer.id);
+    });
+
+    itDb('reintentar una respuesta no la duplica', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      const first = await reply(cashier_id, seller_id, root.id, 'una', 'retry-thread-0001');
+      const again = await reply(cashier_id, seller_id, root.id, 'una', 'retry-thread-0001');
+
+      expect(again.id).toBe(first.id);
+      expect((await thread(cashier_id, seller_id, root.id)).replies).toHaveLength(1);
+    });
+
+    itDb('no hay hilos dentro de hilos, ni sobre mensajes de otro chat', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      const answer = await reply(cashier_id, seller_id, root.id, 'una');
+      const foreign = await send(owner_id, seller_id, 'privado');
+
+      for (const target of [answer.id, foreign.id, 999999999]) {
+        await expect(reply(cashier_id, seller_id, target, 'x')).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        await expect(thread(cashier_id, seller_id, target)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+        await expect(
+          service.markThreadRead(main_id, cashier_id, seller_id, target, answer.id),
+        ).rejects.toBeInstanceOf(NotFoundException);
+      }
+    });
+
+    itDb('un tercero no puede leer el hilo de otros', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+
+      await expect(thread(owner_id, seller_id, root.id)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.thread(main_id, outsider_id, seller_id, root.id)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    itDb('en un mensaje eliminado no se abre hilo, pero uno ya abierto sigue', async () => {
+      const lonely = await send(cashier_id, seller_id, 'sin respuestas');
+      await service.remove(main_id, cashier_id, seller_id, lonely.id);
+      await expect(reply(seller_id, cashier_id, lonely.id, 'x')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+
+      const root = await send(cashier_id, seller_id, 'con respuestas');
+      await reply(seller_id, cashier_id, root.id, 'antes');
+      await service.remove(main_id, cashier_id, seller_id, root.id);
+      await reply(seller_id, cashier_id, root.id, 'después');
+
+      const open = await thread(cashier_id, seller_id, root.id);
+      expect(open.root).toMatchObject({ deleted: true, body: '' });
+      expect(open.replies.map((m) => m.body)).toEqual(['antes', 'después']);
+    });
+
+    itDb('una respuesta eliminada no cuenta', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      const before = await unread();
+      const answer = await reply(cashier_id, seller_id, root.id, 'me arrepiento');
+
+      await service.remove(main_id, cashier_id, seller_id, answer.id);
+
+      expect(await summaryOf(cashier_id, seller_id, root.id)).toBeNull();
+      // `before` ya incluía la raíz: la respuesta borrada no suma.
+      expect(await unread()).toBe(before);
+    });
+
+    itDb('la búsqueda encuentra respuestas y dice de qué hilo son', async () => {
+      const root = await send(cashier_id, seller_id, 'raíz');
+      await reply(cashier_id, seller_id, root.id, 'aguja-en-hilo');
+
+      const found = await service.search(main_id, cashier_id, seller_id, 'aguja-en-hilo');
+      expect(found.messages.map((m) => m.thread_root_id)).toEqual([root.id]);
+    });
+
+    itDb('el hilo vence con su mensaje original y la limpieza lo borra entero', async () => {
+      const root = await send(cashier_id, seller_id, 'vieja');
+      const answer = await reply(cashier_id, seller_id, root.id, 'reciente-vencida');
+      await ds!.query(
+        `UPDATE team_messages SET created_at = now() - interval '91 days' WHERE id = $1`,
+        [root.id],
+      );
+
+      const found = await service.search(main_id, cashier_id, seller_id, 'reciente-vencida');
+      expect(found.messages).toEqual([]);
+      await expect(thread(cashier_id, seller_id, root.id)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+
+      await new TeamChatPurge(ds!, storage as unknown as ProductImageStorageService).execute();
+
+      const left = await ds!.query(`SELECT id FROM team_messages WHERE id = ANY($1::bigint[])`, [
+        [root.id, answer.id],
+      ]);
+      expect(left).toEqual([]);
+      const reads = await ds!.query(`SELECT 1 FROM team_thread_reads WHERE root_message_id = $1`, [
+        root.id,
+      ]);
+      expect(reads).toEqual([]);
+    });
+  });
+
   describe('quién ve a quién', () => {
     let admin_id = 0;
     const owner = (): AuthUser =>

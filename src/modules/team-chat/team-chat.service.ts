@@ -16,7 +16,7 @@ import { RealtimeGateway } from '@/modules/realtime/realtime.gateway';
 
 import { ChatFileUrlSigner } from './internal/chat-file-url';
 import { chatObjectName, validateChatFile, type UploadedChatFile } from './internal/chat-file';
-import { notExpired } from './team-chat.constants';
+import { notExpired, TEAM_THREAD_MAX_REPLIES } from './team-chat.constants';
 import {
   SharedDocumentsReader,
   type SharedDocumentCard,
@@ -49,6 +49,24 @@ export interface TeamMessageView {
   attachment: { name: string; mime: string; size: number; url: string } | null;
   /** Factura compartida: lo justo para pintar la tarjeta. */
   document: SharedDocumentCard | null;
+  /** Si es una respuesta, el mensaje que abrió el hilo. */
+  thread_root_id: number | null;
+  /** En el mensaje original: cómo va su hilo. `null` si nadie ha respondido. */
+  thread: TeamThreadSummary | null;
+}
+
+export interface TeamThreadSummary {
+  reply_count: number;
+  unread_count: number;
+  last_reply_at: string;
+}
+
+export interface TeamThreadView {
+  root: TeamMessageView;
+  replies: TeamMessageView[];
+  /** Hasta dónde leyó la otra persona ESTE hilo. */
+  peer_last_read_id: number;
+  peer_last_delivered_id: number;
 }
 
 export interface TeamContactView extends TeamMember {
@@ -66,6 +84,8 @@ export interface TeamMessagesPage {
   peer_last_read_id: number;
   /** Hasta dónde le llegó a su app (doble check). */
   peer_last_delivered_id: number;
+  /** Mensajes cuyo hilo tiene respuestas sin leer, del más reciente al más antiguo. */
+  unread_thread_ids: number[];
 }
 
 export interface TeamFilesPage {
@@ -97,6 +117,7 @@ interface MessageRow {
   attachment_mime: string | null;
   attachment_size: number | null;
   shared_document: StoredSharedDocument | null;
+  thread_root_id: string | null;
 }
 
 interface SummaryRow {
@@ -107,6 +128,7 @@ interface SummaryRow {
   attachment_name: string | null;
   attachment_mime: string | null;
   shared_document: StoredSharedDocument | null;
+  thread_root_id: string | null;
   incoming_id: string | null;
   delivered_id: string;
   sender_user_id: string;
@@ -136,7 +158,13 @@ const presenceSince = (online: boolean, row?: PresenceRow): string | null => {
 };
 
 const MESSAGE_COLUMNS = `id, conversation_id, sender_user_id, body, client_message_id, created_at,
-  deleted_at, attachment_path, attachment_name, attachment_mime, attachment_size, shared_document`;
+  deleted_at, attachment_path, attachment_name, attachment_mime, attachment_size, shared_document,
+  thread_root_id`;
+
+/** Una respuesta solo vive mientras viva el mensaje que abrió su hilo. */
+const threadAlive = (alias: string): string =>
+  `(${alias}.thread_root_id IS NULL OR EXISTS (SELECT 1 FROM team_messages root
+     WHERE root.id = ${alias}.thread_root_id AND ${notExpired('root.created_at')}))`;
 
 const DOCUMENT_LABEL = {
   SALE: 'Venta',
@@ -163,6 +191,11 @@ const isOwner = (actor: AuthUser): boolean => actor.type === 'owner' || actor.ty
 
 /** Lo que se lee en la lista de chats. */
 const previewOf = (row: SummaryRow): string => {
+  const text = contentPreview(row);
+  return row.thread_root_id ? `En hilo: ${text}`.slice(0, PREVIEW_LENGTH) : text;
+};
+
+const contentPreview = (row: SummaryRow): string => {
   if (row.deleted_at) {
     return DELETED_MESSAGE_TEXT;
   }
@@ -201,6 +234,8 @@ export class TeamChatService implements OnModuleInit {
       created_at: row.created_at.toISOString(),
       deleted,
       document: deleted ? null : cardOf(row.shared_document),
+      thread_root_id: row.thread_root_id === null ? null : Number(row.thread_root_id),
+      thread: null,
       attachment:
         deleted || !row.attachment_path
           ? null
@@ -259,14 +294,19 @@ export class TeamChatService implements OnModuleInit {
       `SELECT c.id AS conversation_id,
               CASE WHEN c.user_low_id = $2 THEN c.user_high_id ELSE c.user_low_id END AS peer_user_id,
               m.body, m.sender_user_id, m.created_at, m.deleted_at,
-              m.attachment_name, m.attachment_mime, m.shared_document,
+              m.attachment_name, m.attachment_mime, m.shared_document, m.thread_root_id,
               COALESCE(r.last_delivered_message_id, 0) AS delivered_id,
               (SELECT max(i.id) FROM team_messages i
                 WHERE i.conversation_id = c.id AND i.sender_user_id <> $2) AS incoming_id,
               (SELECT count(*) FROM team_messages u
                 WHERE u.conversation_id = c.id AND u.sender_user_id <> $2
                   AND u.deleted_at IS NULL AND ${notExpired('u.created_at')}
-                  AND u.id > COALESCE(r.last_read_message_id, 0)) AS unread_count
+                  AND u.id > COALESCE(CASE WHEN u.thread_root_id IS NULL
+                        THEN r.last_read_message_id
+                        ELSE (SELECT t.last_read_message_id FROM team_thread_reads t
+                               WHERE t.root_message_id = u.thread_root_id AND t.user_id = $2)
+                      END, 0)
+                  AND ${threadAlive('u')}) AS unread_count
          FROM team_conversations c
          JOIN team_messages m ON m.id = c.last_message_id
          LEFT JOIN team_conversation_reads r ON r.conversation_id = c.id AND r.user_id = $2
@@ -327,11 +367,18 @@ export class TeamChatService implements OnModuleInit {
     const team = await this.teamFor(companyId, userId, peerId);
     const conversationId = await this.findConversation(team.root_company_id, userId, peerId);
     if (conversationId === null) {
-      return { messages: [], has_more: false, peer_last_read_id: 0, peer_last_delivered_id: 0 };
+      return {
+        messages: [],
+        has_more: false,
+        peer_last_read_id: 0,
+        peer_last_delivered_id: 0,
+        unread_thread_ids: [],
+      };
     }
     const rows = await this.dataSource.query<MessageRow[]>(
       `SELECT ${MESSAGE_COLUMNS} FROM team_messages
         WHERE conversation_id = $1 AND ($2::bigint IS NULL OR id < $2)
+          AND thread_root_id IS NULL
           AND ${notExpired('created_at')}
         ORDER BY id DESC
         LIMIT ${TEAM_MESSAGES_PAGE_SIZE + 1}`,
@@ -345,14 +392,29 @@ export class TeamChatService implements OnModuleInit {
       [conversationId, peerId],
     );
     return {
-      messages: rows
-        .slice(0, TEAM_MESSAGES_PAGE_SIZE)
-        .reverse()
-        .map((row) => this.view(row)),
+      messages: await this.withThreads(rows.slice(0, TEAM_MESSAGES_PAGE_SIZE).reverse(), userId),
       has_more: rows.length > TEAM_MESSAGES_PAGE_SIZE,
       peer_last_read_id: Number(reads[0]?.last_read_message_id ?? 0),
       peer_last_delivered_id: Number(reads[0]?.last_delivered_message_id ?? 0),
+      unread_thread_ids: await this.unreadThreads(conversationId, userId),
     };
+  }
+
+  /** Aunque el mensaje original ya no esté cargado, su hilo se puede abrir. */
+  private async unreadThreads(conversationId: string, userId: number): Promise<number[]> {
+    const rows = await this.dataSource.query<{ thread_root_id: string }[]>(
+      `SELECT m.thread_root_id FROM team_messages m
+         LEFT JOIN team_thread_reads t
+           ON t.root_message_id = m.thread_root_id AND t.user_id = $2
+        WHERE m.conversation_id = $1 AND m.thread_root_id IS NOT NULL
+          AND m.sender_user_id <> $2 AND m.deleted_at IS NULL
+          AND m.id > COALESCE(t.last_read_message_id, 0)
+          AND ${notExpired('m.created_at')} AND ${threadAlive('m')}
+        GROUP BY m.thread_root_id
+        ORDER BY max(m.id) DESC`,
+      [conversationId, userId],
+    );
+    return rows.map((row) => Number(row.thread_root_id));
   }
 
   /** Las fotos y archivos que siguen disponibles en ESTE chat. */
@@ -371,7 +433,7 @@ export class TeamChatService implements OnModuleInit {
       `SELECT ${MESSAGE_COLUMNS} FROM team_messages
         WHERE conversation_id = $1 AND ($2::bigint IS NULL OR id < $2)
           AND attachment_path IS NOT NULL AND deleted_at IS NULL
-          AND ${notExpired('created_at')}
+          AND ${notExpired('created_at')} AND ${threadAlive('team_messages')}
         ORDER BY id DESC
         LIMIT ${TEAM_FILES_PAGE_SIZE + 1}`,
       [conversationId, beforeId ?? null],
@@ -400,7 +462,7 @@ export class TeamChatService implements OnModuleInit {
     const rows = await this.dataSource.query<MessageRow[]>(
       `SELECT ${MESSAGE_COLUMNS} FROM team_messages
         WHERE conversation_id = $1 AND deleted_at IS NULL
-          AND ${notExpired('created_at')}
+          AND ${notExpired('created_at')} AND ${threadAlive('team_messages')}
           AND (strpos(${fold('body')}, ${fold('$2::text')}) > 0
             OR strpos(${fold("coalesce(attachment_name, '')")}, ${fold('$2::text')}) > 0
             OR strpos(${fold("coalesce(shared_document->>'number', '') || ' ' || coalesce(shared_document->>'party_name', '')")}, ${fold('$2::text')}) > 0)
@@ -422,6 +484,7 @@ export class TeamChatService implements OnModuleInit {
       body?: string;
       client_message_id: string;
       document?: { kind: SharedDocumentKind; id: number };
+      thread_root_id?: number;
     },
     upload?: UploadedChatFile,
     actor?: AuthUser,
@@ -444,6 +507,10 @@ export class TeamChatService implements OnModuleInit {
         payload: { code: 'EMPTY_MESSAGE' },
       });
     }
+    const rootId = input.thread_root_id ?? null;
+    if (rootId !== null) {
+      await this.assertCanReply(team.root_company_id, userId, peerId, rootId, input);
+    }
     // El archivo sube ANTES de la transacción; si algo falla después, se borra.
     const attachment = upload
       ? await this.storeFile(team.root_company_id, userId, input, upload)
@@ -463,8 +530,8 @@ export class TeamChatService implements OnModuleInit {
       const inserted = await manager.query<MessageRow[]>(
         `INSERT INTO team_messages (company_id, conversation_id, sender_user_id, body,
            client_message_id, attachment_path, attachment_name, attachment_mime, attachment_size,
-           shared_document)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           shared_document, thread_root_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (sender_user_id, client_message_id) DO NOTHING
          RETURNING ${MESSAGE_COLUMNS}`,
         [
@@ -478,6 +545,7 @@ export class TeamChatService implements OnModuleInit {
           attachment?.mime ?? null,
           attachment?.size ?? null,
           shared ? JSON.stringify(shared) : null,
+          rootId,
         ],
       );
       if (!inserted[0]) {
@@ -500,8 +568,18 @@ export class TeamChatService implements OnModuleInit {
           WHERE id = $1`,
         [conversation.id, inserted[0].id],
       );
-      // Quien escribe ya leyó lo anterior.
-      await this.upsertRead(manager, team.root_company_id, conversation.id, userId, inserted[0].id);
+      // Quien escribe ya leyó lo anterior (del hilo, si es una respuesta).
+      if (rootId === null) {
+        await this.upsertRead(
+          manager,
+          team.root_company_id,
+          conversation.id,
+          userId,
+          inserted[0].id,
+        );
+      } else {
+        await this.upsertThreadRead(manager, team.root_company_id, rootId, userId, inserted[0].id);
+      }
       return inserted[0];
     });
 
@@ -521,6 +599,180 @@ export class TeamChatService implements OnModuleInit {
 
     this.notify([userId, peerId], { from_user_id: userId, to_user_id: peerId, reason: 'message' });
     return this.view(message);
+  }
+
+  /** El mensaje original y todas sus respuestas. */
+  async thread(
+    companyId: number,
+    userId: number,
+    peerId: number,
+    rootId: number,
+  ): Promise<TeamThreadView> {
+    const team = await this.teamFor(companyId, userId, peerId);
+    const { conversationId, root } = await this.findRoot(
+      team.root_company_id,
+      userId,
+      peerId,
+      rootId,
+    );
+    const replies = await this.dataSource.query<MessageRow[]>(
+      `SELECT ${MESSAGE_COLUMNS} FROM team_messages
+        WHERE conversation_id = $1 AND thread_root_id = $2 AND ${notExpired('created_at')}
+        ORDER BY id`,
+      [conversationId, rootId],
+    );
+    const [rootView] = await this.withThreads([root], userId);
+    const [read] = await this.dataSource.query<{ last_read_message_id: string }[]>(
+      `SELECT last_read_message_id FROM team_thread_reads
+        WHERE root_message_id = $1 AND user_id = $2`,
+      [rootId, peerId],
+    );
+    const [delivered] = await this.dataSource.query<{ last_delivered_message_id: string }[]>(
+      `SELECT last_delivered_message_id FROM team_conversation_reads
+        WHERE conversation_id = $1 AND user_id = $2`,
+      [conversationId, peerId],
+    );
+    return {
+      root: rootView,
+      replies: replies.map((row) => this.view(row)),
+      peer_last_read_id: Number(read?.last_read_message_id ?? 0),
+      peer_last_delivered_id: Number(delivered?.last_delivered_message_id ?? 0),
+    };
+  }
+
+  async markThreadRead(
+    companyId: number,
+    userId: number,
+    peerId: number,
+    rootId: number,
+    upToId: number,
+  ): Promise<void> {
+    const team = await this.teamFor(companyId, userId, peerId);
+    const { conversationId } = await this.findRoot(team.root_company_id, userId, peerId, rootId);
+    // Nunca más allá de lo que existe en ESTE hilo.
+    const [row] = await this.dataSource.query<{ id: string | null }[]>(
+      `SELECT max(id) AS id FROM team_messages
+        WHERE conversation_id = $1 AND thread_root_id = $2 AND id <= $3`,
+      [conversationId, rootId, upToId],
+    );
+    if (!row?.id) {
+      return;
+    }
+    await this.upsertThreadRead(this.dataSource, team.root_company_id, rootId, userId, row.id);
+    this.notify([userId, peerId], { from_user_id: userId, to_user_id: peerId, reason: 'read' });
+  }
+
+  /** El mensaje que abre un hilo de ESTE chat; las respuestas no abren otro. */
+  private async findRoot(
+    rootCompanyId: number,
+    userId: number,
+    peerId: number,
+    rootId: number,
+  ): Promise<{ conversationId: string; root: MessageRow }> {
+    const conversationId = await this.findConversation(rootCompanyId, userId, peerId);
+    const [root] = conversationId
+      ? await this.dataSource.query<MessageRow[]>(
+          `SELECT ${MESSAGE_COLUMNS} FROM team_messages
+            WHERE id = $1 AND conversation_id = $2 AND thread_root_id IS NULL
+              AND ${notExpired('created_at')}`,
+          [rootId, conversationId],
+        )
+      : [];
+    if (!conversationId || !root) {
+      throw new NotFoundException({
+        message: 'Ese mensaje ya no está disponible.',
+        payload: { code: 'TEAM_THREAD_NOT_FOUND' },
+      });
+    }
+    return { conversationId, root };
+  }
+
+  private async assertCanReply(
+    rootCompanyId: number,
+    userId: number,
+    peerId: number,
+    rootId: number,
+    input: { client_message_id: string },
+  ): Promise<void> {
+    const { root } = await this.findRoot(rootCompanyId, userId, peerId, rootId);
+    const [counts] = await this.dataSource.query<{ total: string; live: string; sent: string }[]>(
+      `SELECT count(*) AS total,
+              count(*) FILTER (WHERE deleted_at IS NULL) AS live,
+              count(*) FILTER (WHERE sender_user_id = $2 AND client_message_id = $3) AS sent
+         FROM team_messages WHERE thread_root_id = $1`,
+      [rootId, userId, input.client_message_id],
+    );
+    // Reintento de algo ya guardado: que siga devolviendo lo mismo.
+    if (Number(counts.sent) > 0) {
+      return;
+    }
+    if (root.deleted_at && Number(counts.live) === 0) {
+      throw new BadRequestException({
+        message: 'No se puede abrir un hilo en un mensaje eliminado.',
+        payload: { code: 'TEAM_THREAD_DELETED_ROOT' },
+      });
+    }
+    if (Number(counts.total) >= TEAM_THREAD_MAX_REPLIES) {
+      throw new BadRequestException({
+        message: 'Este hilo llegó a su límite de respuestas.',
+        payload: { code: 'TEAM_THREAD_FULL' },
+      });
+    }
+  }
+
+  /** Vistas de los mensajes originales con el resumen de su hilo. */
+  private async withThreads(rows: MessageRow[], userId: number): Promise<TeamMessageView[]> {
+    const views = rows.map((row) => this.view(row));
+    if (views.length === 0) {
+      return views;
+    }
+    const summaries = await this.dataSource.query<
+      { thread_root_id: string; reply_count: string; unread_count: string; last_reply_at: Date }[]
+    >(
+      `SELECT m.thread_root_id,
+              count(*) AS reply_count,
+              count(*) FILTER (WHERE m.sender_user_id <> $2
+                AND m.id > COALESCE(t.last_read_message_id, 0)) AS unread_count,
+              max(m.created_at) AS last_reply_at
+         FROM team_messages m
+         LEFT JOIN team_thread_reads t
+           ON t.root_message_id = m.thread_root_id AND t.user_id = $2
+        WHERE m.thread_root_id = ANY($1::bigint[]) AND m.deleted_at IS NULL
+          AND ${notExpired('m.created_at')}
+        GROUP BY m.thread_root_id`,
+      [views.map((view) => view.id), userId],
+    );
+    const byRoot = new Map(summaries.map((row) => [Number(row.thread_root_id), row]));
+    return views.map((view) => {
+      const summary = byRoot.get(view.id);
+      return summary
+        ? {
+            ...view,
+            thread: {
+              reply_count: Number(summary.reply_count),
+              unread_count: Number(summary.unread_count),
+              last_reply_at: summary.last_reply_at.toISOString(),
+            },
+          }
+        : view;
+    });
+  }
+
+  private async upsertThreadRead(
+    runner: { query: DataSource['query'] },
+    rootCompanyId: number,
+    rootId: number,
+    userId: number,
+    messageId: string,
+  ): Promise<void> {
+    await runner.query(
+      `INSERT INTO team_thread_reads (company_id, root_message_id, user_id, last_read_message_id)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (root_message_id, user_id)
+       DO UPDATE SET last_read_message_id =
+         GREATEST(team_thread_reads.last_read_message_id, EXCLUDED.last_read_message_id)`,
+      [rootCompanyId, rootId, userId, messageId],
+    );
   }
 
   /**

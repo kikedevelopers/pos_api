@@ -65,6 +65,13 @@ export class SendTeamMessageDto {
   @Matches(/^[A-Za-z0-9-]{8,64}$/)
   client_message_id!: string;
 
+  @ApiPropertyOptional({ description: 'Responde dentro del hilo de este mensaje.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  thread_root_id?: number;
+
   @ApiPropertyOptional({ type: SharedDocumentRefDto, description: 'Factura a compartir.' })
   @IsOptional()
   @IsObject()
