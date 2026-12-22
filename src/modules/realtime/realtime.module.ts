@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 
+import { PresenceTracker } from './presence.tracker';
 import { RealtimeGateway } from './realtime.gateway';
 import { RealtimeInvalidationInterceptor } from './realtime-invalidation.interceptor';
 import { TablesRealtimeInterceptor } from './tables-realtime.interceptor';
@@ -33,6 +34,7 @@ import { TablesRealtimeInterceptor } from './tables-realtime.interceptor';
     }),
   ],
   providers: [
+    PresenceTracker,
     RealtimeGateway,
     TablesRealtimeInterceptor,
     {
@@ -40,6 +42,6 @@ import { TablesRealtimeInterceptor } from './tables-realtime.interceptor';
       useClass: RealtimeInvalidationInterceptor,
     },
   ],
-  exports: [RealtimeGateway, TablesRealtimeInterceptor],
+  exports: [PresenceTracker, RealtimeGateway, TablesRealtimeInterceptor],
 })
 export class RealtimeModule {}

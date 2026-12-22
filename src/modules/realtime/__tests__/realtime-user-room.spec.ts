@@ -11,9 +11,14 @@ describe('RealtimeGateway · room de usuario (cruza sucursales)', () => {
     const to = jest.fn().mockReturnValue({ emit });
     const jwtService = { verify: jest.fn().mockReturnValue(payload) };
     const configService = { getOrThrow: jest.fn().mockReturnValue('secret') };
-    const gateway = new RealtimeGateway(jwtService as never, configService as never);
+    const gateway = new RealtimeGateway(
+      jwtService as never,
+      configService as never,
+      { connected: jest.fn(), disconnected: jest.fn() } as never,
+    );
     (gateway as unknown as { server: unknown }).server = { to };
     const client = {
+      data: {},
       handshake: { auth: { token: 'jwt' }, headers: {} },
       join: jest.fn(),
       disconnect: jest.fn(),
