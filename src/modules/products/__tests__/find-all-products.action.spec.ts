@@ -1,4 +1,4 @@
-import type { DataSource } from 'typeorm';
+import { type DataSource, getMetadataArgsStorage } from 'typeorm';
 
 import { toProductResponseDto } from '../dto/product-response.dto';
 import {
@@ -6,8 +6,7 @@ import {
   FindAllProductsAction,
   sortParentsThenChildren,
 } from '../actions/find-all-products.action';
-import type { Product } from '../entities/product.entity';
-import { ProductType } from '../entities/product.entity';
+import { Product, ProductType } from '../entities/product.entity';
 
 /**
  * Garantiza la EQUIVALENCIA byte-a-byte tras migrar el fetch a SQL crudo:
@@ -90,6 +89,30 @@ function makeAction(rows: Record<string, unknown>[]): FindAllProductsAction {
 }
 
 describe('FindAllProductsAction (SQL crudo)', () => {
+  it.each([
+    [true, true],
+    [false, false],
+    [null, false],
+  ])('use_parent_image %j de la BD llega como %j al cliente', async (stored, expected) => {
+    const action = makeAction([rawRow({ parent_id: '1', use_parent_image: stored })]);
+    const [product] = await action.execute(42, {});
+    expect(toProductResponseDto(product, null).use_parent_image).toBe(expected);
+  });
+
+  // La consulta es manual: una columna nueva que no se agregue aquí llega al
+  // cliente con su valor por defecto y, al guardar, pisa el dato real.
+  it('selecciona todas las columnas de la entidad', () => {
+    const not_exposed = ['hash', 'image_purge_at', 'created_by_id', 'updated_by_id'];
+    const columns = getMetadataArgsStorage()
+      .columns.filter((column) => column.target === Product)
+      .map((column) => column.propertyName)
+      .filter((name) => !not_exposed.includes(name));
+    const { sql } = buildFindAllProductsSql(42, {});
+
+    expect(columns).toContain('use_parent_image');
+    expect(columns.filter((name) => !new RegExp(`\\bp\\.${name}\\b`).test(sql))).toEqual([]);
+  });
+
   it('produce objetos planos con TODOS los campos que toProductResponseDto consume', async () => {
     const action = makeAction([rawRow()]);
     const [product] = await action.execute(42, {});
