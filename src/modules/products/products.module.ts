@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
+import { GeminiClient } from '@/modules/ai/internal/gemini-client';
 import { PackagingsModule } from '@/modules/packagings/packagings.module';
 import { ProductImagesModule } from '@/modules/product-images/product-images.module';
 import { TaxesModule } from '@/modules/taxes/taxes.module';
@@ -18,6 +19,7 @@ import { FindSupplierHistoryAction } from './actions/find-supplier-history.actio
 import { GetProductSalesHistoryAction } from './actions/get-product-sales-history.action';
 import { QuickCreateProductAction } from './actions/quick-create-product.action';
 import { ShareProductsToBranchAction } from './actions/share-products-to-branch.action';
+import { SuggestProductDescriptionAction } from './actions/suggest-product-description.action';
 import { UpdateProductAction } from './actions/update-product.action';
 import { InventoryMovement } from './entities/inventory-movement.entity';
 import { InventoryShare } from './entities/inventory-share.entity';
@@ -78,6 +80,8 @@ import { AttachProductVariantsAction } from './actions/attach-product-variants.a
     QuickCreateProductAction,
     FindSupplierHistoryAction,
     CompareProductPricesAction,
+    SuggestProductDescriptionAction,
+    GeminiClient,
   ],
   exports: [
     ProductsService,

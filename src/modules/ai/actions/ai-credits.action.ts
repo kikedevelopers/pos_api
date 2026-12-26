@@ -26,7 +26,8 @@ export type AiUsageKind =
   | 'greeting'
   | 'sales_agent'
   | 'sales_agent_audio'
-  | 'catalog_suggest';
+  | 'catalog_suggest'
+  | 'product_description';
 
 export interface AiUsageEvent {
   company_id: number;
