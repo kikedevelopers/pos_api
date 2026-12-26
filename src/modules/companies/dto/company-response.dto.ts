@@ -48,6 +48,14 @@ export class CompanyResponseDto {
   @ApiProperty({ example: false })
   catalog_group_by_category!: boolean;
 
+  @ApiPropertyOptional({
+    example: [3, 7],
+    nullable: true,
+    type: [Number],
+    description: 'Categorías elegidas para el catálogo agrupado; null = todas.',
+  })
+  catalog_category_ids!: number[] | null;
+
   @ApiProperty({ example: false })
   catalog_whatsapp_enabled!: boolean;
 
@@ -90,6 +98,7 @@ export function toCompanyResponseDto(
     catalog_slug: company.catalog_slug ?? null,
     catalog_enabled: company.catalog_enabled ?? false,
     catalog_group_by_category: company.catalog_group_by_category ?? false,
+    catalog_category_ids: company.catalog_category_ids ?? null,
     catalog_whatsapp_enabled: company.catalog_whatsapp_enabled ?? false,
     catalog_whatsapp_number: company.catalog_whatsapp_number ?? null,
     catalog_cover_image_url: catalogCoverImageUrl,

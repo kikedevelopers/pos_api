@@ -54,8 +54,8 @@ export class Category {
   is_archived!: boolean;
 
   /**
-   * Catálogo público: `false` excluye TODOS los productos de la categoría de
-   * `/catalog/<slug>` (no afecta al POS ni al flag por producto).
+   * OBSOLETO: el catálogo ya no lo lee (ver `companies.catalog_category_ids`).
+   * Se conserva porque apps de escritorio anteriores aún lo envían.
    */
   @Column({ type: 'boolean', default: true })
   catalog_visible!: boolean;

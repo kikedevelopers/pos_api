@@ -170,6 +170,14 @@ export class Company {
   catalog_group_by_category!: boolean;
 
   /**
+   * Catálogo agrupado: categorías elegidas en Configuraciones → Catálogo.
+   * `null` = "Todas" (las no archivadas, incluidas las que se creen después).
+   * Sin agrupar se ignora: se muestran todos los productos.
+   */
+  @Column({ type: 'jsonb', nullable: true })
+  catalog_category_ids!: number[] | null;
+
+  /**
    * Catálogo público: mostrar el botón flotante "Escríbenos por WhatsApp".
    * Habilitarlo exige `catalog_whatsapp_number` (service + CHECK en BD).
    */

@@ -13,7 +13,7 @@ import { translateCategoryConstraintError } from '../internal/constraint-errors'
  *   - 404 si está archivada (espejo PlacePos — no se renombra archivada).
  *   - 400 si `name` definido pero blank.
  *   - 409 si colisiona con otra categoría activa de la misma company.
- *   - `catalog_visible` oculta/muestra la categoría completa en el catálogo
+ *   - `catalog_visible` está obsoleto (el catálogo usa la selección de la company)
  *     público (solo presentación: no toca productos ni POS).
  */
 @Injectable()

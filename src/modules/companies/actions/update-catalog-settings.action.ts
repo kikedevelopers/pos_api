@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { DataSource, Not } from 'typeorm';
 
 import { slugRejectionMessage, validateSlug } from '@/modules/catalog/internal/catalog-slug';
@@ -21,6 +26,8 @@ import { Company } from '../entities/company.entity';
  *   - Borrar el slug (`null`/'') solo se permite si el catálogo queda apagado.
  *   - Habilitar el catálogo exige tener slug (el del DTO o el ya guardado) → si
  *     no, 400.
+ *   - `catalog_category_ids`: se filtran a las categorías activas del negocio;
+ *     vacío/null = "Todas"; si ninguna es válida → 400.
  *   - Botón de WhatsApp: el número se NORMALIZA (`validateWhatsappNumber`);
  *     uno inválido → 400. Habilitar el botón exige número (el del DTO o el ya
  *     guardado), y no se puede borrar el número con el botón encendido → 400.
@@ -80,6 +87,26 @@ export class UpdateCatalogSettingsAction {
         updatePayload.catalog_group_by_category = dto.catalog_group_by_category;
       }
 
+      // 2b-bis. Categorías elegidas. Solo se guardan las que son de este negocio
+      // y siguen activas; lista vacía o null = "Todas".
+      if (dto.catalog_category_ids !== undefined) {
+        const requested = [...new Set(dto.catalog_category_ids ?? [])];
+        if (requested.length === 0) {
+          updatePayload.catalog_category_ids = null;
+        } else {
+          const rows = await manager.query<Array<{ id: string }>>(
+            `SELECT id FROM categories
+              WHERE company_id = $1 AND is_archived = false AND id = ANY($2::bigint[])
+              ORDER BY id`,
+            [companyId, requested],
+          );
+          if (rows.length === 0) {
+            throw new BadRequestException('Las categorías elegidas ya no existen.');
+          }
+          updatePayload.catalog_category_ids = rows.map((row) => Number(row.id));
+        }
+      }
+
       // 2c. Botón de WhatsApp: número normalizado + gate.
       let next_whatsapp_number = company.catalog_whatsapp_number ?? null;
       if (dto.catalog_whatsapp_number !== undefined) {
@@ -103,9 +130,7 @@ export class UpdateCatalogSettingsAction {
         );
       }
       if (next_whatsapp_enabled && !next_whatsapp_number) {
-        throw new BadRequestException(
-          'Escribe el número de WhatsApp antes de habilitar el botón.',
-        );
+        throw new BadRequestException('Escribe el número de WhatsApp antes de habilitar el botón.');
       }
 
       if (Object.keys(updatePayload).length > 0) {
