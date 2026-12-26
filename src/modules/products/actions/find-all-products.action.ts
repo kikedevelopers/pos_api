@@ -150,6 +150,7 @@ export function buildFindAllProductsSql(
       p.stock           AS stock,
       p.is_purchasable  AS is_purchasable,
       p.image           AS image,
+      p.use_parent_image AS use_parent_image,
       p.show_in_pos     AS show_in_pos,
       p.catalog_visible AS catalog_visible,
       p.catalog_out_of_stock AS catalog_out_of_stock,
@@ -218,6 +219,7 @@ interface RawProductRow {
   stock: string | number;
   is_purchasable: boolean;
   image: string | null;
+  use_parent_image: boolean | null;
   show_in_pos: boolean;
   catalog_visible: boolean;
   catalog_out_of_stock: boolean;
@@ -287,6 +289,7 @@ function mapRawToProduct(r: RawProductRow, activeCompanyId: number): Product {
     stock: r.stock,
     is_purchasable: r.is_purchasable,
     image: r.image,
+    use_parent_image: r.use_parent_image === true,
     show_in_pos: r.show_in_pos,
     catalog_visible: r.catalog_visible,
     catalog_out_of_stock: r.catalog_out_of_stock,

@@ -69,6 +69,7 @@ const legacySql = (
       p.packaging_id AS packaging_id, p.category_id AS category_id,
       p.tax_rate_id AS tax_rate_id, p.cost AS cost, p.stock AS stock,
       p.is_purchasable AS is_purchasable, p.image AS image,
+      p.use_parent_image AS use_parent_image,
       p.show_in_pos AS show_in_pos, p.catalog_visible AS catalog_visible,
       p.catalog_out_of_stock AS catalog_out_of_stock, p.is_archived AS is_archived,
       p.created_by AS created_by, p.updated_by AS updated_by,
@@ -228,6 +229,8 @@ describe('GET /inventory · consulta optimizada ≡ consulta anterior (e2e pos_d
       cost: 1100,
       parentId: ids.base,
     });
+    // Presentación que hereda la imagen del base.
+    await q(`UPDATE products SET use_parent_image = true WHERE id = $1`, [ids.child]);
     ids.child_archived = await insertProduct(ds, main, {
       name: 'FECULA DE MAIZ X CUARTO',
       cost: 550,
