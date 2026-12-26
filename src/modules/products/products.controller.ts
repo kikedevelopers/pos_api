@@ -24,6 +24,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 
 import { CurrentCompany } from '@/common/decorators/current-company.decorator';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
@@ -59,9 +60,14 @@ import {
   toProductResponseDto,
 } from './dto/product-response.dto';
 import { QuickCreateProductDto } from './dto/quick-create-product.dto';
+import {
+  SuggestProductDescriptionDto,
+  SuggestProductDescriptionResponseDto,
+} from './dto/suggest-product-description.dto';
 import { SupplierHistoryResponseDto } from './dto/supplier-history-response.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { effectiveImagePath } from './internal/effective-image-path';
+import { SuggestProductDescriptionAction } from './actions/suggest-product-description.action';
 import { ProductsService } from './products.service';
 
 /**
@@ -100,6 +106,7 @@ export class ProductsController {
   constructor(
     private readonly productsService: ProductsService,
     private readonly productImagesService: ProductImagesService,
+    private readonly suggestDescription: SuggestProductDescriptionAction,
   ) {}
 
   @Get()
@@ -526,6 +533,24 @@ export class ProductsController {
     @CurrentCompany() companyId: number,
   ): Promise<PriceComparisonResponseDto> {
     return this.productsService.comparePrices(id, companyId);
+  }
+
+  @Post('description/suggest')
+  @Roles('owner', 'manager')
+  @RequirePermission('canAccessInventory')
+  // Gasta la IA de PlacePOS: se acota el ritmo para que no se abuse.
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Generar la descripción de un producto con IA (no guarda)' })
+  @ApiBody({ type: SuggestProductDescriptionDto })
+  @ApiResponse({ status: HttpStatus.OK, type: SuggestProductDescriptionResponseDto })
+  @ApiResponse({ status: HttpStatus.UNPROCESSABLE_ENTITY, description: 'Nombre no reconocido' })
+  @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: 'IA no disponible' })
+  suggestProductDescription(
+    @Body() dto: SuggestProductDescriptionDto,
+    @CurrentCompany() companyId: number,
+  ): Promise<SuggestProductDescriptionResponseDto> {
+    return this.suggestDescription.execute(companyId, dto);
   }
 
   @Post()

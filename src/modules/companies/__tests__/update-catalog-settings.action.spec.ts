@@ -16,10 +16,19 @@ describe('UpdateCatalogSettingsAction', () => {
   let takenSlug: string | null;
   let lastPatch: Partial<Company> | null;
   let updateThrows: unknown;
+  /** Categorías activas del negocio 42. */
+  let activeCategoryIds: number[];
+  let querySpy: jest.Mock;
 
   const build = (): void => {
     lastPatch = null;
+    querySpy = jest.fn((_sql: string, params: [number, number[]]) =>
+      Promise.resolve(
+        activeCategoryIds.filter((id) => params[1].includes(id)).map((id) => ({ id: String(id) })),
+      ),
+    );
     const manager = {
+      query: querySpy,
       findOne: jest.fn((_entity: unknown, opts: { where: Record<string, unknown> }) => {
         // Chequeo de unicidad: where incluye catalog_slug + id (Not).
         if ('catalog_slug' in opts.where) {
@@ -56,10 +65,43 @@ describe('UpdateCatalogSettingsAction', () => {
     } as Company;
     takenSlug = null;
     updateThrows = null;
+    activeCategoryIds = [3, 7, 9];
     build();
   });
 
   const run = (dto: UpdateCatalogSettingsDto): Promise<Company> => action.execute(42, dto);
+
+  describe('categorías del catálogo', () => {
+    it('guarda las elegidas, sin repetidas', async () => {
+      await run({ catalog_category_ids: [7, 3, 7] });
+      expect(lastPatch).toEqual({ catalog_category_ids: [3, 7] });
+    });
+
+    it('descarta las ajenas o archivadas y filtra por company', async () => {
+      await run({ catalog_category_ids: [3, 555] });
+      expect(lastPatch).toEqual({ catalog_category_ids: [3] });
+      expect(querySpy.mock.calls[0][1]).toEqual([42, [3, 555]]);
+      expect(String(querySpy.mock.calls[0][0])).toContain('is_archived = false');
+    });
+
+    it('400 si ninguna de las elegidas es válida, sin guardar', async () => {
+      await expect(run({ catalog_category_ids: [555] })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(lastPatch).toBeNull();
+    });
+
+    it.each([[null], [[]]])('%j significa "Todas"', async (value) => {
+      await run({ catalog_category_ids: value });
+      expect(lastPatch).toEqual({ catalog_category_ids: null });
+      expect(querySpy).not.toHaveBeenCalled();
+    });
+
+    it('si no viene en el payload no se toca', async () => {
+      await run({ catalog_group_by_category: true });
+      expect(lastPatch).toEqual({ catalog_group_by_category: true });
+    });
+  });
 
   it('normaliza el slug antes de guardar', async () => {
     await run({ slug: 'Esencia y Grano' });
@@ -168,9 +210,7 @@ describe('UpdateCatalogSettingsAction', () => {
     });
 
     it('rechaza un número inválido aunque el botón quede apagado', async () => {
-      await expect(run({ catalog_whatsapp_number: '12345' })).rejects.toThrow(
-        /no es válido/,
-      );
+      await expect(run({ catalog_whatsapp_number: '12345' })).rejects.toThrow(/no es válido/);
       expect(lastPatch).toBeNull();
     });
 

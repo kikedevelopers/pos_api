@@ -68,6 +68,7 @@ describe('ProductsController.findAll · vínculo de imagen presentación→base'
     const controller = new ProductsController(
       productsService as never,
       productImagesService as never,
+      {} as never,
     );
     return { controller, productImagesService };
   }

@@ -53,6 +53,7 @@ export class GetPublicCatalogAction {
         name: true,
         catalog_slug: true,
         catalog_group_by_category: true,
+        catalog_category_ids: true,
         catalog_cover_image: true,
         catalog_whatsapp_enabled: true,
         catalog_whatsapp_number: true,
@@ -64,6 +65,10 @@ export class GetPublicCatalogAction {
     }
 
     const companyId = Number(company.id);
+
+    const groupByCategory = company.catalog_group_by_category ?? false;
+    // null (o lista vacía) = "Todas".
+    const categoryIds = company.catalog_category_ids?.length ? company.catalog_category_ids : null;
 
     const rows = await this.dataSource.query<RawCatalogRow[]>(
       `
@@ -80,7 +85,7 @@ export class GetPublicCatalogAction {
         p.catalog_out_of_stock AS out_of_stock,
         COALESCE(pr.prices, '[]'::jsonb) AS prices
       FROM products p
-      LEFT JOIN categories cat ON cat.id = p.category_id
+      LEFT JOIN categories cat ON cat.id = p.category_id AND cat.company_id = p.company_id
       LEFT JOIN products parent
              ON parent.id = p.parent_id AND parent.company_id = p.company_id
       LEFT JOIN LATERAL (
@@ -95,11 +100,19 @@ export class GetPublicCatalogAction {
         AND p.is_archived = false
         AND p.show_in_pos = true
         AND p.catalog_visible = true
-        -- Una categoría oculta excluye a TODOS sus productos; sin categoría = visible.
-        AND (cat.id IS NULL OR cat.catalog_visible = true)
+        -- Sin agrupar se muestran todos. Agrupando, solo los que tienen una
+        -- categoría activa y elegida.
+        AND (
+          $2::boolean = false
+          OR (
+            cat.id IS NOT NULL
+            AND cat.is_archived = false
+            AND ($3::bigint[] IS NULL OR cat.id = ANY($3::bigint[]))
+          )
+        )
       ORDER BY p.name ASC
       `,
-      [companyId],
+      [companyId, groupByCategory, categoryIds],
     );
 
     // Firmar en lote las URLs de las imágenes (proxy HMAC, endpoint público).
@@ -129,11 +142,13 @@ export class GetPublicCatalogAction {
       business: {
         name: company.name,
         slug: company.catalog_slug ?? slug,
-        group_by_category: company.catalog_group_by_category ?? false,
+        group_by_category: groupByCategory,
         cover_image_url: coverImageUrl,
         // Solo se publica el número si el dueño encendió el botón.
         whatsapp_number:
-          company.catalog_whatsapp_enabled === true ? (company.catalog_whatsapp_number ?? null) : null,
+          company.catalog_whatsapp_enabled === true
+            ? (company.catalog_whatsapp_number ?? null)
+            : null,
       },
       products,
       count: products.length,

@@ -21,7 +21,9 @@ describe('GetPublicCatalogAction', () => {
   const build = (): void => {
     findOneSpy = jest.fn(() => Promise.resolve(foundCompany));
     querySpy = jest.fn(() => Promise.resolve(rows));
-    resolveSpy = jest.fn(() => Promise.resolve(new Map([['inventory_items/13/5.jpg', '/product-images/serve?o=5']])));
+    resolveSpy = jest.fn(() =>
+      Promise.resolve(new Map([['inventory_items/13/5.jpg', '/product-images/serve?o=5']])),
+    );
 
     const dataSource = {
       manager: { findOne: findOneSpy },
@@ -80,12 +82,6 @@ describe('GetPublicCatalogAction', () => {
     expect(sql).toContain('p.show_in_pos = true');
     expect(sql).toContain('p.catalog_visible = true');
     expect((querySpy.mock.calls[0][1] as unknown[])[0]).toBe(13);
-  });
-
-  it('excluye los productos de categorías ocultas del catálogo (sin categoría = visible)', async () => {
-    await action.execute('esenciaygrano');
-    const sql = String(querySpy.mock.calls[0][0]);
-    expect(sql).toContain('(cat.id IS NULL OR cat.catalog_visible = true)');
   });
 
   it('NO expone costo, ganancia ni margen en el SQL', async () => {
@@ -178,7 +174,11 @@ describe('GetPublicCatalogAction', () => {
   });
 
   it('whatsapp_number es null si el botón está encendido sin número (defensivo)', async () => {
-    foundCompany = { ...foundCompany, catalog_whatsapp_enabled: true, catalog_whatsapp_number: null };
+    foundCompany = {
+      ...foundCompany,
+      catalog_whatsapp_enabled: true,
+      catalog_whatsapp_number: null,
+    };
     build();
     const result = await action.execute('esenciaygrano');
     expect(result.business.whatsapp_number).toBeNull();
@@ -192,7 +192,15 @@ describe('GetPublicCatalogAction', () => {
 
   it('un producto sin imagen deja image_url en null', async () => {
     rows = [
-      { id: '7', name: 'Sin foto', description: null, category_name: null, image_path: null, out_of_stock: false, prices: [] },
+      {
+        id: '7',
+        name: 'Sin foto',
+        description: null,
+        category_name: null,
+        image_path: null,
+        out_of_stock: false,
+        prices: [],
+      },
     ];
     build();
     const result = await action.execute('esenciaygrano');
@@ -215,5 +223,44 @@ describe('GetPublicCatalogAction', () => {
     build();
     const result = await action.execute('esenciaygrano');
     expect(result.products[0].out_of_stock).toBe(true);
+  });
+
+  describe('selección de categorías', () => {
+    const params = (): unknown[] => querySpy.mock.calls[0][1] as unknown[];
+
+    it('sin agrupar no filtra por categoría', async () => {
+      foundCompany = { ...foundCompany, catalog_category_ids: [3] };
+      build();
+      await action.execute('esenciaygrano');
+      expect(params()).toEqual([13, false, [3]]);
+      expect(String(querySpy.mock.calls[0][0])).toContain('$2::boolean = false');
+    });
+
+    it.each([[null], [[]], [undefined]])('agrupando, %j = todas', async (ids) => {
+      foundCompany = {
+        ...foundCompany,
+        catalog_group_by_category: true,
+        catalog_category_ids: ids,
+      };
+      build();
+      await action.execute('esenciaygrano');
+      expect(params()).toEqual([13, true, null]);
+    });
+
+    it('agrupando exige categoría activa y elegida', async () => {
+      foundCompany = {
+        ...foundCompany,
+        catalog_group_by_category: true,
+        catalog_category_ids: [3, 7],
+      };
+      build();
+      await action.execute('esenciaygrano');
+      expect(params()).toEqual([13, true, [3, 7]]);
+      const sql = String(querySpy.mock.calls[0][0]);
+      expect(sql).toContain('cat.id IS NOT NULL');
+      expect(sql).toContain('cat.is_archived = false');
+      expect(sql).toContain('cat.id = ANY($3::bigint[])');
+      expect(sql).not.toContain('cat.catalog_visible');
+    });
   });
 });

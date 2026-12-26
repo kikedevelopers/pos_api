@@ -1,5 +1,15 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsOptional, IsString, MaxLength, ValidateIf } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 
 /**
  * Payload de `PATCH /companies/catalog` — configuración del catálogo público
@@ -28,6 +38,15 @@ export class UpdateCatalogSettingsDto {
   @IsOptional()
   @IsBoolean({ message: 'catalog_group_by_category debe ser verdadero o falso' })
   catalog_group_by_category?: boolean;
+
+  /** Categorías del catálogo agrupado. `null` o lista vacía = "Todas". */
+  @ApiPropertyOptional({ example: [3, 7], nullable: true, type: [Number] })
+  @IsOptional()
+  @IsArray({ message: 'catalog_category_ids debe ser una lista' })
+  @ArrayMaxSize(500, { message: 'Demasiadas categorías' })
+  @IsInt({ each: true, message: 'catalog_category_ids solo admite ids enteros' })
+  @Min(1, { each: true, message: 'catalog_category_ids solo admite ids válidos' })
+  catalog_category_ids?: number[] | null;
 
   /** Mostrar el botón flotante de WhatsApp. Habilitarlo exige un número. */
   @ApiPropertyOptional({ example: true })
