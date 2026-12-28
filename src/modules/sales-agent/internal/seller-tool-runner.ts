@@ -1,9 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 
-import Big from 'big.js';
 
-import { toBig } from '@/common/utils/precision';
 import { accentInsensitiveLike } from '@/modules/ai/internal/tool-sql';
 import type { GeminiFunctionCall } from '@/modules/ai/internal/gemini.types';
 import { accessibleProductsPredicate } from '@/modules/products/internal/accessible-products.helper';
@@ -21,6 +19,9 @@ import type { AgentOrderView } from '../sales-agent-orders.service';
 import { SELLABLE_SQL } from './sellable-sql';
 import type { SessionKey } from './session-store';
 import type { ClosedOrder, ProductPhoto } from './types';
+import { MARKED_OUT_SQL, availableStock, isUnavailable } from './availability';
+
+export { availableStock };
 
 /** Datos del canal para etiquetar el pedido cerrado (quién y por dónde escribe). */
 export interface SellerToolContext {
@@ -79,6 +80,10 @@ export const PHOTO_PATH_SQL = `COALESCE(
 const FAMILIES_NOTE =
   'Cada elemento de "families" es UN producto con TODAS sus presentaciones (libra, media libra, cuarto, paquete, gramo, caja...). Si el cliente no dijo la presentación, ofrécele las de consumo con su precio y pregúntale cuál prefiere; no escojas una sola. Habla de los productos con naturalidad (no copies el nombre del catálogo en mayúsculas ni con abreviaturas); para agregar al pedido usa el "id" de la presentación en set_cart_item.';
 
+/** Vale para cualquier política: lo no disponible no se ofrece ni se anota. */
+const UNAVAILABLE_NOTE =
+  ' Una presentación con "available": false NO ESTÁ DISPONIBLE: no la ofrezcas para la venta, no la incluyas en listas ni sugerencias y no la anotes. Si el cliente pregunta por ella o la pide, NO digas que no la manejan: dile que no está disponible por el momento y ofrécele una alternativa disponible.';
+
 const SEARCH_NOTE_INFORM =
   FAMILIES_NOTE +
   ' Precios en pesos (COP). El PRIMER precio de "prices" es el precio por defecto: cotiza SIEMPRE con ese, salvo que el cliente pida otro nivel (p. ej. mayorista). Si te preguntan el precio de un producto, DALO siempre aunque "stock" sea 0 o negativo; la disponibilidad se aclara aparte (no ofrezcas como disponible lo que no hay). "stock" está en la unidad de cada presentación. Nunca menciones costos ni márgenes.';
@@ -105,6 +110,7 @@ const CART_UPDATED_MESSAGE =
 const cartOptions = (context: SellerToolContext): CartOptions => ({
   pickupAvailable: context.pickupAvailable === true,
   deliveryAvailable: context.deliveryAvailable !== false,
+  stockPolicy: context.stockPolicy,
 });
 
 /** Resultado de ejecutar una herramienta: respuesta para el modelo + efecto. */
@@ -149,6 +155,8 @@ interface InventoryRow {
   packaging: string | null;
   packaging_value: string | null;
   prices: Array<{ name: string; sale_price: string }> | null;
+  marked_out?: boolean;
+  product_type?: string;
   /** El producto tiene foto (propia o del base). */
   has_photo?: boolean;
   /** Ficha "Para el asistente" del producto base (solo en búsquedas por familia). */
@@ -170,22 +178,6 @@ export { SELLABLE_SQL } from './sellable-sql';
  * stock del base, así que se mira el del padre.
  */
 export const IN_STOCK_SQL = 'COALESCE(parent.stock, p.stock) > 0';
-
-/**
- * Existencias en la unidad del producto, como las ve el usuario en Inventario:
- * el stock (en unidad mínima) ÷ el factor de empaque. Las presentaciones leen el
- * stock del base (su fila trae 0). Misma fórmula que `availableUnits` del
- * asistente del dueño. Se redondea hacia abajo: nunca se promete de más.
- */
-export const availableStock = (
-  row: Pick<InventoryRow, 'parent_id' | 'stock' | 'parent_stock' | 'packaging_value'>,
-): number => {
-  const source = row.parent_id !== null && row.parent_stock !== null ? row.parent_stock : row.stock;
-  const stock = toBig(source ?? 0);
-  const factor = row.packaging_value !== null ? toBig(row.packaging_value) : null;
-  const units = factor !== null && factor.gt(0) ? stock.div(factor) : stock;
-  return Number(units.round(2, Big.roundDown).toString());
-};
 
 const mapPrices = (prices: InventoryRow['prices']): Array<{ name: string; salePrice: number }> =>
   (prices ?? []).map((price) => ({ name: price.name, salePrice: num(price.sale_price) }));
@@ -210,6 +202,8 @@ export const familiesSql = (accessSql: string, matchedCte: string, rowLimitIdx: 
         p.bar_code,
         p.parent_id,
         p.stock,
+        p.product_type,
+        ${MARKED_OUT_SQL} AS marked_out,
         parent.stock AS parent_stock,
         cat.name AS category,
         pk.name  AS packaging,
@@ -303,6 +297,12 @@ export const groupFamilies = (
       ...(hideStock ? {} : { stock: availableStock(row) }),
       prices: mapPrices(row.prices),
       ...(row.has_photo ? { has_photo: true } : {}),
+      ...(isUnavailable(
+        { ...row, units: availableStock(row) },
+        hideStock ? 'offer_always' : 'inform',
+      )
+        ? { available: false }
+        : {}),
     });
     families.set(familyId, family);
   }
@@ -397,6 +397,9 @@ export class SellerToolRunner {
     const relevance = [
       `BOOL_OR(${accentInsensitiveLike('p.name', prefixIdx)}) DESC`,
       `BOOL_OR(${accentInsensitiveLike('p.name', searchIdx)}) DESC`,
+      // Lo agotado al final: que no ocupe el cupo de lo que sí se puede vender.
+      `BOOL_AND(${MARKED_OUT_SQL}) ASC`,
+      ...(hideStock ? [] : [`MAX(p.stock) > 0 DESC`]),
       'MIN(p.name) ASC',
     ].join(', ');
 
@@ -439,7 +442,7 @@ export class SellerToolRunner {
       count: families.length,
       currency: 'COP',
       families,
-      note: hideStock ? SEARCH_NOTE_OFFER_ALWAYS : SEARCH_NOTE_INFORM,
+      note: (hideStock ? SEARCH_NOTE_OFFER_ALWAYS : SEARCH_NOTE_INFORM) + UNAVAILABLE_NOTE,
     };
   }
 
@@ -485,7 +488,7 @@ export class SellerToolRunner {
       count: families.length,
       currency: 'COP',
       families,
-      note: `${NEED_NOTE} ${hideStock ? SEARCH_NOTE_OFFER_ALWAYS : SEARCH_NOTE_INFORM}`,
+      note: `${NEED_NOTE} ${hideStock ? SEARCH_NOTE_OFFER_ALWAYS : SEARCH_NOTE_INFORM}${UNAVAILABLE_NOTE}`,
     };
   }
 
@@ -552,6 +555,7 @@ export class SellerToolRunner {
       ) AS sold ON sold.product_id = p.id
       WHERE ${access.sql}
         AND ${SELLABLE_SQL}
+        AND NOT ${MARKED_OUT_SQL}
         ${hideStock ? '' : `AND ${IN_STOCK_SQL}`}
       ORDER BY COALESCE(sold.units, 0) DESC, p.name ASC
       LIMIT ${limitIdx}
@@ -598,6 +602,7 @@ export class SellerToolRunner {
       args.quantity,
       args.amount_requested,
       args.weight_requested,
+      context.stockPolicy,
     );
     if (result.status !== 'ok') {
       return { status: result.status, message: result.message };
@@ -655,6 +660,15 @@ export class SellerToolRunner {
           status: 'missing_data',
           missing: result.missing,
           message: `NO se cerró: falta ${result.missing.join(', ')}. Pídeselo al cliente de forma natural, una cosa a la vez.`,
+        },
+      };
+    }
+    if (result.status === 'unavailable_items') {
+      return {
+        response: {
+          status: result.status,
+          cart: cartView(result.cart, cartOptions(context)),
+          message: result.message,
         },
       };
     }

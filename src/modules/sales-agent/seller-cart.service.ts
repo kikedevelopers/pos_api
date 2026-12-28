@@ -19,6 +19,8 @@ import { SalesBotConversationEntity } from './entities/sales-bot-conversation.en
 import { buildAgentOrderRecord } from './internal/agent-order';
 import { isPerGramProduct, productLineStem, resolveAmountRequest } from './internal/amount-request';
 import { SELLABLE_SQL } from './internal/sellable-sql';
+import { MARKED_OUT_SQL, availableStock, isUnavailable } from './internal/availability';
+import type { SalesBotStockPolicy } from './entities/sales-bot-settings.entity';
 import {
   presentationGrams,
   readWeightRequested,
@@ -47,7 +49,10 @@ import type { ClosedOrder } from './internal/types';
 import { SalesAgentOrdersService, type AgentOrderView } from './sales-agent-orders.service';
 
 /** Opciones del negocio que afectan el cierre (entregas que ofrece). */
-export type CartOptions = DeliveryOptions;
+export type CartOptions = DeliveryOptions & { stockPolicy?: SalesBotStockPolicy };
+
+/** Producto vendible más lo que hace falta para saber si hay. */
+type CartProduct = SellableProduct & { marked_out: boolean; units: number };
 
 /** De dónde viene el pedido (para el aviso al dueño). */
 export interface CartOrigin {
@@ -75,6 +80,7 @@ export type SetItemResult =
         | 'invalid_weight'
         | 'weight_unavailable'
         | 'weight_offer'
+        | 'out_of_stock'
         | 'not_found'
         | 'no_price'
         | 'too_many_items';
@@ -116,6 +122,8 @@ export type CloseOrderResult =
   | { status: 'closed'; cart: SellerCart; order: ClosedOrder }
   | { status: 'missing_data'; cart: SellerCart; missing: string[] }
   | { status: 'price_changed'; cart: SellerCart; message: string }
+  /** Algo del pedido se agotó: se quitó y NO se cerró. */
+  | { status: 'unavailable_items'; cart: SellerCart; message: string }
   /** Se intentó actualizar un pedido que una persona ya tomó: no se tocó. */
   | { status: 'locked'; cart: SellerCart; order: AgentOrderView };
 
@@ -145,6 +153,11 @@ export type CancelOrderResult =
  * informe "Agente" (`sales_agent_orders`) y lo devuelve para que el canal le
  * AVISE al dueño.
  */
+const outOfStock = (name: string): SetItemResult => ({
+  status: 'out_of_stock',
+  message: `NO se cambió el pedido: ${name} no está disponible por el momento. Díselo así al cliente y ofrécele una alternativa; no prometas que habrá.`,
+});
+
 @Injectable()
 export class SellerCartService {
   private readonly logger = new Logger(SellerCartService.name);
@@ -181,6 +194,7 @@ export class SellerCartService {
     rawQuantity: unknown,
     rawAmount?: unknown,
     rawWeight?: unknown,
+    stockPolicy?: SalesBotStockPolicy,
   ): Promise<SetItemResult> {
     if (rawAmount !== undefined && rawAmount !== null && rawAmount !== '') {
       const amount = readAmountRequested(rawAmount);
@@ -191,7 +205,7 @@ export class SellerCartService {
             'NO se cambió el pedido. "amount_requested" debe ser el valor TOTAL en pesos que pidió el cliente, sin puntos ni signos (ej. 2000).',
         };
       }
-      return this.setItemByAmount(key, productId, amount);
+      return this.setItemByAmount(key, productId, amount, stockPolicy);
     }
     if (rawWeight !== undefined && rawWeight !== null) {
       const weight = readWeightRequested(rawWeight);
@@ -202,7 +216,7 @@ export class SellerCartService {
             'NO se cambió el pedido. "weight_requested" es { quantity, unit } con unit = gramo, cuarto, media_libra, libra, kilo o arroba (ej. 1 @ = { quantity: 1, unit: "arroba" }).',
         };
       }
-      return this.setItemByWeight(key, productId, weight);
+      return this.setItemByWeight(key, productId, weight, stockPolicy);
     }
 
     const quantity = readCartQuantity(rawQuantity);
@@ -233,6 +247,9 @@ export class SellerCartService {
     if (!product) {
       return NOT_FOUND;
     }
+    if (isUnavailable(product, stockPolicy)) {
+      return outOfStock(product.name);
+    }
     const unitPrice = defaultUnitPrice(product);
     if (!unitPrice) {
       return {
@@ -254,6 +271,7 @@ export class SellerCartService {
     key: SessionKey,
     productId: number,
     amount: Big,
+    stockPolicy?: SalesBotStockPolicy,
   ): Promise<SetItemResult> {
     const chosen = await this.fetchProduct(key.companyId, productId);
     if (!chosen) {
@@ -285,6 +303,10 @@ export class SellerCartService {
       },
       resolution.quantity,
     );
+    const blocked = await this.blockedLine(key.companyId, resolution.product.id, stockPolicy);
+    if (blocked) {
+      return blocked;
+    }
     const quantityLabel = resolution.quantity.toString();
     const note =
       resolution.kind === 'exact'
@@ -304,6 +326,7 @@ export class SellerCartService {
     key: SessionKey,
     productId: number,
     weight: WeightRequest,
+    stockPolicy?: SalesBotStockPolicy,
   ): Promise<SetItemResult> {
     const chosen = await this.fetchProduct(key.companyId, productId);
     if (!chosen) {
@@ -337,6 +360,10 @@ export class SellerCartService {
       };
     }
 
+    const blocked = await this.blockedLine(key.companyId, product.id, stockPolicy);
+    if (blocked) {
+      return blocked;
+    }
     const cart = (await this.get(key)) ?? emptyCart();
     if (this.isFull(cart, product.id)) {
       return TOO_MANY_ITEMS;
@@ -376,6 +403,7 @@ export class SellerCartService {
          FROM products p
         WHERE ${access.sql}
           AND ${SELLABLE_SQL}
+          AND NOT ${MARKED_OUT_SQL}
           AND (
             ${accentInsensitiveLike('p.name', `$${n + 1}`)}
             OR ${accentInsensitiveLike('p.name', `$${n + 2}`)}
@@ -433,6 +461,14 @@ export class SellerCartService {
 
     // Precios al día: si alguno cambió desde que se armó el carrito, se
     // actualiza y se le vuelve a mostrar el total al cliente antes de cerrar.
+    const sellOut = await this.removeUnavailable(key.companyId, cart, options.stockPolicy);
+    if (sellOut.names.length > 0) {
+      return {
+        status: 'unavailable_items',
+        cart: await this.save(key, sellOut.cart),
+        message: `NO se cerró: ${sellOut.names.join(', ')} no está disponible por el momento y lo quité del pedido. Díselo al cliente, muéstrale cómo queda y pide de nuevo su confirmación.`,
+      };
+    }
     const repriced = await this.reprice(key.companyId, cart);
     if (repriced.changed) {
       const saved = await this.save(key, repriced.cart);
@@ -617,6 +653,28 @@ export class SellerCartService {
     }
   }
 
+  /** Quita lo que se agotó entre que se anotó y se confirma. */
+  private async removeUnavailable(
+    companyId: number,
+    cart: SellerCart,
+    stockPolicy: SalesBotStockPolicy | undefined,
+  ): Promise<{ cart: SellerCart; names: string[] }> {
+    let next = cart;
+    const names: string[] = [];
+    for (const item of cart.items) {
+      const product = await this.fetchProduct(companyId, item.product_id);
+      if (product && isUnavailable(product, stockPolicy)) {
+        names.push(item.name);
+        next = setCartItem(
+          next,
+          { product_id: item.product_id, name: item.name, unit_price: new Big(0) },
+          new Big(0),
+        );
+      }
+    }
+    return { cart: next, names };
+  }
+
   private async reprice(
     companyId: number,
     cart: SellerCart,
@@ -660,16 +718,36 @@ export class SellerCartService {
     return { changed, cart: next };
   }
 
+  /** Rechazo si esa línea ya no se puede vender; `null` si hay. */
+  private async blockedLine(
+    companyId: number,
+    productId: number,
+    stockPolicy: SalesBotStockPolicy | undefined,
+  ): Promise<SetItemResult | null> {
+    const product = await this.fetchProduct(companyId, productId);
+    return product && isUnavailable(product, stockPolicy)
+      ? outOfStock(product.name)
+      : null;
+  }
+
   private async fetchProduct(
     companyId: number,
     productId: number,
-  ): Promise<SellableProduct | null> {
+  ): Promise<CartProduct | null> {
     if (!Number.isSafeInteger(productId) || productId <= 0) {
       return null;
     }
     const { sql, params } = buildSellableDetailsSql(companyId, [productId]);
     const rows = await this.dataSource.query<SellableDetailRow[]>(sql, params);
-    return rows[0] ? toSellableProduct(rows[0]) : null;
+    const row = rows[0];
+    if (!row) {
+      return null;
+    }
+    return {
+      ...toSellableProduct(row),
+      marked_out: row.marked_out === true,
+      units: availableStock(row),
+    };
   }
 
   private find(key: SessionKey): Promise<SalesBotConversationEntity | null> {

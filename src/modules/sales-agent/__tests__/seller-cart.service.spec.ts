@@ -729,3 +729,55 @@ describe('SellerCartService · el cliente cambia o cancela su pedido', () => {
     );
   });
 });
+
+describe('SellerCartService · productos no disponibles', () => {
+  const mark = (h: ReturnType<typeof makeService>, patch: Record<string, unknown>) =>
+    h.products.set(5, { ...detail(5, 'RON CACIQUE', '68000'), ...patch } as never);
+
+  it.each(['inform', 'offer_always'] as const)(
+    'no anota uno marcado «fuera de stock» (%s)',
+    async (policy) => {
+      const h = makeService();
+      mark(h, { marked_out: true });
+      const result = await h.service.setItem(key, 5, 1, undefined, undefined, policy);
+      expect(result).toMatchObject({
+        status: 'out_of_stock',
+        message: expect.stringContaining('no está disponible por el momento'),
+      });
+      expect(h.current()).toBeNull();
+    },
+  );
+
+  it('con «avisar» no anota uno con stock en cero', async () => {
+    const h = makeService();
+    mark(h, { stock: '0' });
+    const result = await h.service.setItem(key, 5, 1);
+    expect(result.status).toBe('out_of_stock');
+  });
+
+  it('con «ofrecer siempre» el stock en cero sí se vende', async () => {
+    const h = makeService();
+    mark(h, { stock: '0' });
+    const result = await h.service.setItem(key, 5, 1, undefined, undefined, 'offer_always');
+    expect(result.status).toBe('ok');
+  });
+
+  it('se puede quitar del pedido aunque esté agotado', async () => {
+    const h = makeService();
+    await h.service.setItem(key, 5, 1);
+    mark(h, { marked_out: true });
+    expect((await h.service.setItem(key, 5, 0)).status).toBe('ok');
+  });
+
+  it('si se agota antes de confirmar, lo quita y NO cierra el pedido', async () => {
+    const h = makeService();
+    await h.service.setItem(key, 5, 1);
+    await h.service.setItem(key, 9, 1);
+    await h.service.setDetails(key, { customer_name: 'Ana', delivery_address: 'Cra 1 #2-3' });
+    mark(h, { marked_out: true });
+    const result = await h.service.close(key, { pickupAvailable: false }, origin);
+    expect(result.status).toBe('unavailable_items');
+    expect(h.current()?.items.map((item) => item.product_id)).toEqual([9]);
+    expect(h.orders.record).not.toHaveBeenCalled();
+  });
+});

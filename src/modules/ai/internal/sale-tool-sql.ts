@@ -3,6 +3,7 @@ import {
   accessibleCompanyIdsSql,
   accessibleProductsPredicate,
 } from '@/modules/products/internal/accessible-products.helper';
+import { MARKED_OUT_SQL } from '@/modules/sales-agent/internal/availability';
 
 /**
  * SQL de la herramienta de PEDIDOS de Place.
@@ -120,6 +121,7 @@ export const buildSellableDetailsSql = (
     SELECT p.id, p.name, p.sku_code, p.bar_code, p.product_type,
            p.cost::text AS cost, p.stock::text AS stock, p.parent_id,
            parent.stock::text AS parent_stock,
+           ${MARKED_OUT_SQL} AS marked_out,
            pk.name AS packaging_name, pk.value::text AS packaging_value,
            COALESCE((
              SELECT jsonb_agg(jsonb_build_object(
