@@ -118,6 +118,18 @@ const ownerText = (value?: string | null): string =>
   (value ?? '').replace(/\s+/g, ' ').replace(/[«»]/g, '"').trim();
 
 /**
+ * Igual que `ownerText` pero conservando las líneas: el dueño escribe ahí
+ * mensajes con formato. Las líneas siguientes se sangran para que sigan dentro
+ * de su viñeta.
+ */
+const ownerMultilineText = (value?: string | null): string =>
+  (value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[«»]/g, '"')
+    .trim()
+    .replace(/\n(?=.)/g, '\n  ');
+
+/**
  * Formas de pago del negocio: el vendedor SOLO ofrece las que acepta. Con una
  * sola, no la pregunta: la informa. Las indicaciones (cuentas, datáfono) las
  * comparte tal cual cuando el cliente va a pagar.
@@ -161,9 +173,9 @@ export const buildPaymentBlock = (params: {
  * reglas de oro. Sin indicaciones, no se agrega.
  */
 export const buildOwnerStyleBlock = (style?: SellerOwnerStyle): string | null => {
-  const greeting = ownerText(style?.greeting);
-  const selling = ownerText(style?.selling);
-  const closing = ownerText(style?.closing);
+  const greeting = ownerMultilineText(style?.greeting);
+  const selling = ownerMultilineText(style?.selling);
+  const closing = ownerMultilineText(style?.closing);
   if (!greeting && !selling && !closing) {
     return null;
   }
@@ -173,6 +185,7 @@ export const buildOwnerStyleBlock = (style?: SellerOwnerStyle): string | null =>
     'los ejemplos de tono de este prompt, pero NUNCA sobre las Reglas de oro (precios',
     'e inventario reales, no revelar información interna, no prometer lo que no está',
     'autorizado). Si una indicación choca con una regla de oro, gana la regla.',
+    'Si una indicación trae un mensaje para enviar, conserva sus saltos de línea.',
     greeting ? `- Al saludar: «${greeting}»` : '',
     selling ? `- Al asesorar y vender: «${selling}»` : '',
     closing ? `- Al cerrar la venta: «${closing}»` : '',

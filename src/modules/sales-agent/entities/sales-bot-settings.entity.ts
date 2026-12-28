@@ -103,7 +103,6 @@ export const MAX_SALES_BOT_PICKUP_ADDRESS_LEN = 250;
 export const DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT = 3;
 export const MAX_SALES_BOT_OFF_TOPIC_LIMIT = 10;
 
-export const MAX_SALES_BOT_STYLE_LEN = 500;
 
 /** Largo máximo de las indicaciones de pago (cuentas, datáfono, etc.). */
 export const MAX_SALES_BOT_PAYMENT_INSTRUCTIONS_LEN = 300;
@@ -121,10 +120,6 @@ export const MAX_SALES_BOT_PAYMENT_INSTRUCTIONS_LEN = 300;
 @Check(
   'chk_sales_bot_settings_payment_methods',
   `cardinality("payment_methods") >= 1 AND "payment_methods" <@ ARRAY['cash', 'bank_transfer', 'debit_card', 'credit_card']::text[]`,
-)
-@Check(
-  'chk_sales_bot_settings_style_len',
-  'length(greeting_style) <= 500 AND length(selling_style) <= 500 AND length(closing_style) <= 500',
 )
 @Check('chk_sales_bot_settings_payment_instructions_len', 'length(payment_instructions) <= 300')
 @Check(
