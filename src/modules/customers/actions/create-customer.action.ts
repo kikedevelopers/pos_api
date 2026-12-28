@@ -4,6 +4,8 @@ import { DataSource } from 'typeorm';
 import { assertElectronicBillingEnabled } from '@/common/electronic-billing/electronic-billing.util';
 import { resolveCustomerCategoryId } from '@/modules/customer-categories/internal/customer-category-lookups';
 
+import { replaceCustomerTags } from '@/modules/tags/internal/customer-tags';
+
 import type { CreateCustomerDto } from '../dto/create-customer.dto';
 import { Customer, PersonType } from '../entities/customer.entity';
 import { extractFiscalFields, hasAnyFiscalField } from '../internal/customer-fiscal.helper';
@@ -82,7 +84,11 @@ export class CreateCustomerAction {
         created_by_id: String(createdBy.id),
       });
 
-      return manager.save(Customer, customer);
+      const created = await manager.save(Customer, customer);
+      if (dto.tag_ids?.length) {
+        await replaceCustomerTags(manager, Number(created.id), dto.tag_ids, companyId);
+      }
+      return created;
     });
 
     // Audit log post-commit. Si la transacción falla, este log NO se emite.

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 
 import { ArchiveCustomerAction } from './actions/archive-customer.action';
+import { AttachCustomerTagsAction } from './actions/attach-customer-tags.action';
 import {
   CreateCustomerAdvanceAction,
   type CreateCustomerAdvanceResult,
@@ -58,30 +59,44 @@ export class CustomersService {
     private readonly archiveCustomerAction: ArchiveCustomerAction,
     private readonly createCustomerAdvanceAction: CreateCustomerAdvanceAction,
     private readonly listCustomerAdvancesAction: ListCustomerAdvancesAction,
+    private readonly attachCustomerTagsAction: AttachCustomerTagsAction,
   ) {}
 
   getAnalytics(companyId: number): Promise<CustomersAnalyticsResponse> {
     return this.getCustomersAnalyticsAction.execute(companyId);
   }
 
-  findAll(companyId: number, query: ListCustomersQueryDto = {}): Promise<Customer[]> {
-    return this.findAllCustomersAction.execute(companyId, query);
+  async findAll(companyId: number, query: ListCustomersQueryDto = {}): Promise<Customer[]> {
+    const customers = await this.findAllCustomersAction.execute(companyId, query);
+    return this.attachCustomerTagsAction.execute(customers, companyId);
   }
 
-  findOne(id: number, companyId: number): Promise<Customer> {
-    return this.findCustomerAction.execute(id, companyId);
+  async findOne(id: number, companyId: number): Promise<Customer> {
+    return this.withTags(await this.findCustomerAction.execute(id, companyId), companyId);
   }
 
-  create(dto: CreateCustomerDto, companyId: number, createdBy: CustomerCreator): Promise<Customer> {
-    return this.createCustomerAction.execute(dto, companyId, createdBy);
+  async create(
+    dto: CreateCustomerDto,
+    companyId: number,
+    createdBy: CustomerCreator,
+  ): Promise<Customer> {
+    const customer = await this.createCustomerAction.execute(dto, companyId, createdBy);
+    return this.withTags(customer, companyId);
   }
 
-  update(id: number, dto: UpdateCustomerDto, companyId: number): Promise<Customer> {
-    return this.updateCustomerAction.execute(id, dto, companyId);
+  async update(id: number, dto: UpdateCustomerDto, companyId: number): Promise<Customer> {
+    const customer = await this.updateCustomerAction.execute(id, dto, companyId);
+    return this.withTags(customer, companyId);
   }
 
-  archive(id: number, isArchived: boolean, companyId: number): Promise<Customer> {
-    return this.archiveCustomerAction.execute(id, isArchived, companyId);
+  async archive(id: number, isArchived: boolean, companyId: number): Promise<Customer> {
+    const customer = await this.archiveCustomerAction.execute(id, isArchived, companyId);
+    return this.withTags(customer, companyId);
+  }
+
+  private async withTags(customer: Customer, companyId: number): Promise<Customer> {
+    await this.attachCustomerTagsAction.execute([customer], companyId);
+    return customer;
   }
 
   createAdvance(

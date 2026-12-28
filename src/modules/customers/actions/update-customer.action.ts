@@ -4,6 +4,8 @@ import { DataSource } from 'typeorm';
 import { assertElectronicBillingEnabled } from '@/common/electronic-billing/electronic-billing.util';
 import { resolveCustomerCategoryId } from '@/modules/customer-categories/internal/customer-category-lookups';
 
+import { replaceCustomerTags } from '@/modules/tags/internal/customer-tags';
+
 import type { UpdateCustomerDto } from '../dto/update-customer.dto';
 import { Customer } from '../entities/customer.entity';
 import { buildFiscalPatch, hasAnyFiscalField } from '../internal/customer-fiscal.helper';
@@ -66,8 +68,17 @@ export class UpdateCustomerAction {
       // `category_id` presente en el DTO ⇒ cambiar la categoría. `null` la
       // limpia; un id se valida contra la company (activa) dentro de la TX.
       // Ausente ⇒ no se toca.
-      if (dto.category_id !== undefined) {
+      // La que ya tiene no se revalida: si la archivaron, el formulario la
+      // reenvía y editar otro dato no debe fallar.
+      const keepsCategory =
+        dto.category_id != null && String(dto.category_id) === String(existing.category_id);
+      if (dto.category_id !== undefined && !keepsCategory) {
         patch.category_id = await resolveCustomerCategoryId(manager, dto.category_id, companyId);
+      }
+
+      // Presente ⇒ reemplaza (`[]` las quita). Ausente ⇒ no se toca.
+      if (dto.tag_ids !== undefined) {
+        await replaceCustomerTags(manager, id, dto.tag_ids, companyId);
       }
 
       if (Object.keys(patch).length === 0) {

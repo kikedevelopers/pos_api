@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsEmail,
   IsEnum,
   IsInt,
@@ -9,6 +11,7 @@ import {
   IsPositive,
   IsString,
   MaxLength,
+  ValidateIf,
   Matches,
   MinLength,
 } from 'class-validator';
@@ -93,6 +96,20 @@ export class CreateCustomerDto {
   @IsInt({ message: 'category_id debe ser un entero' })
   @IsPositive({ message: 'category_id debe ser positivo' })
   category_id?: number | null;
+
+  @ApiPropertyOptional({
+    type: [Number],
+    example: [1, 4],
+    description:
+      'Etiquetas del cliente. En update reemplaza las actuales (`[]` las quita); ausente no las toca.',
+  })
+  // No `@IsOptional`: dejaría pasar `null`, que borraría las etiquetas.
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsArray({ message: 'tag_ids debe ser una lista' })
+  @ArrayMaxSize(20, { message: 'Un cliente admite máximo 20 etiquetas' })
+  @IsInt({ each: true, message: 'tag_ids solo admite enteros' })
+  @IsPositive({ each: true, message: 'tag_ids solo admite ids positivos' })
+  tag_ids?: number[];
 
   // --------------------------------------------------------------------------
   // Identidad fiscal (Facturación Electrónica) — opcional, solo con FE activa.

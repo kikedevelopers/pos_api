@@ -8,7 +8,7 @@ import { CustomerCategory } from '../entities/customer-category.entity';
  * Lista categorías de cliente no archivadas de la company. Endpoint
  * `GET /customer-categories`.
  *
- *   - Filtra `is_archived = false`.
+ *   - Filtra `is_archived = false` salvo `?include_archived=true`.
  *   - Ordena por `name ASC`.
  *
  * Read puro — sin transacción.
@@ -20,9 +20,9 @@ export class FindAllCustomerCategoriesAction {
     private readonly repo: Repository<CustomerCategory>,
   ) {}
 
-  execute(companyId: number): Promise<CustomerCategory[]> {
+  execute(companyId: number, includeArchived = false): Promise<CustomerCategory[]> {
     return this.repo.find({
-      where: { company_id: String(companyId), is_archived: false },
+      where: { company_id: String(companyId), ...(!includeArchived && { is_archived: false }) },
       order: { name: 'ASC' },
     });
   }

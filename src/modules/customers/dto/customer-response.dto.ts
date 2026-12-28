@@ -15,6 +15,14 @@ export class CustomerCategoryNestedDto {
   name!: string;
 }
 
+export class CustomerTagNestedDto {
+  @ApiProperty({ example: 4 })
+  id!: number;
+
+  @ApiProperty({ example: 'Mayorista' })
+  name!: string;
+}
+
 /**
  * Shape de respuesta del módulo customers. Espejo del payload de
  * `customers.routes.ts` en PlacePos:
@@ -57,6 +65,9 @@ export class CustomerResponseDto {
 
   @ApiPropertyOptional({ type: CustomerCategoryNestedDto, nullable: true })
   category!: CustomerCategoryNestedDto | null;
+
+  @ApiProperty({ type: [CustomerTagNestedDto] })
+  tags!: CustomerTagNestedDto[];
 
   // Identidad fiscal (FE). null cuando el negocio no factura electrónicamente.
   @ApiPropertyOptional({ example: 6, nullable: true })
@@ -135,6 +146,7 @@ export function toCustomerResponseDto(customer: Customer): CustomerResponseDto {
     category: customer.category
       ? { id: Number(customer.category.id), name: customer.category.name }
       : null,
+    tags: customer.tags ?? [],
     type_document_identification_id: customer.type_document_identification_id,
     dv: customer.dv,
     type_regime_id: customer.type_regime_id,
