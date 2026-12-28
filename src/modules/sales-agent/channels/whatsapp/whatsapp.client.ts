@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 
 import { chunkText } from '../telegram/telegram.client';
 import { recordSendFailure } from './whatsapp-send-health';
+import { recipientFields } from './whatsapp-recipient';
 
 /**
  * Cliente mínimo de la WhatsApp Cloud API (Graph API) sobre `fetch`. Solo lo
@@ -32,7 +33,7 @@ export class WhatsappClient {
       const ok = await this.call(params.phoneNumberId, params.token, {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
-        to: params.to,
+        ...recipientFields(params.to),
         type: 'text',
         text: { preview_url: false, body: chunk },
       });
@@ -97,7 +98,7 @@ export class WhatsappClient {
     return this.call(params.phoneNumberId, params.token, {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: params.to,
+      ...recipientFields(params.to),
       type: 'image',
       image: {
         id: params.mediaId,
@@ -118,7 +119,7 @@ export class WhatsappClient {
     return this.call(params.phoneNumberId, params.token, {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: params.to,
+      ...recipientFields(params.to),
       type: 'template',
       template: {
         name: params.name,

@@ -19,6 +19,7 @@ import { SalesBotTakeoverService } from '../../sales-bot-takeover.service';
 import { AgentChatLogService, type RecordedChatMessage } from '../../agent-chat-log.service';
 import { WhatsappClient } from './whatsapp.client';
 import type { WhatsappEcho, WhatsappIncomingMessage } from './whatsapp-webhook.parser';
+import { phoneOrNull } from './whatsapp-recipient';
 import {
   ChatReplyCoalescer,
   type BurstContext,
@@ -147,8 +148,10 @@ export class WhatsappHandlerService {
       echo.sentAt >= lastInbound - CLOCK_SKEW_MS &&
       echo.sentAt - lastInbound <= AUTO_REPLY_WINDOW_MS;
     if (!automated) {
-      await this.takeovers.pause(companyId, CHANNEL, echo.to);
-      this.coalescer.cancel(ChatReplyCoalescer.key(companyId, CHANNEL, echo.to));
+      for (const chatId of [echo.to, ...(echo.toUserId ? [echo.toUserId] : [])]) {
+        await this.takeovers.pause(companyId, CHANNEL, chatId);
+        this.coalescer.cancel(ChatReplyCoalescer.key(companyId, CHANNEL, chatId));
+      }
     }
     if (!echo.text) {
       return;
@@ -160,7 +163,7 @@ export class WhatsappHandlerService {
       author: 'human',
       text: echo.text,
       externalMessageId: echo.messageId,
-      customerPhone: echo.to,
+      customerPhone: phoneOrNull(echo.to),
     });
     if (recorded?.message_id) {
       await this.sessions.append(SellerSessionStore.key(companyId, CHANNEL, echo.to), {
@@ -273,7 +276,7 @@ export class WhatsappHandlerService {
     // ¿Responde a un seguimiento que le enviamos? El agente lo toma como suyo.
     await this.followUps.attachPendingContext(sessionKey, {
       chatId: message.from,
-      phone: message.from,
+      phone: phoneOrNull(message.from) ?? undefined,
     });
     const firstOfDay = await this.sessions.markDay(sessionKey, today);
     await this.sessions.append(sessionKey, { role: 'user', content: text });
@@ -487,7 +490,7 @@ export class WhatsappHandlerService {
       ...(kind === 'audio' ? { kind } : {}),
       externalMessageId: author === 'customer' ? message.messageId : null,
       customerDisplayName: message.senderName,
-      customerPhone: message.from,
+      customerPhone: phoneOrNull(message.from),
       channelAccount: message.displayPhoneNumber ?? null,
       ...(photo
         ? { kind: 'image' as const, mediaPath: photo.path, productId: photo.product_id }

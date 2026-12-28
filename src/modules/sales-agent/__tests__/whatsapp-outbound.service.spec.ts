@@ -177,3 +177,20 @@ describe('WhatsappWindowService', () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe('WhatsappOutboundService.sendText a un cliente sin número', () => {
+  const BSUID = 'CO.13491208655302741918';
+
+  it('envía al BSUID tal cual, sin convertirlo en número', async () => {
+    const h = setup();
+    await expect(h.service.sendText(7, BSUID, 'Hola')).resolves.toBe(BSUID);
+    expect(h.text).toHaveBeenCalledWith(expect.objectContaining({ to: BSUID }));
+    expect(h.isOpen).toHaveBeenCalledWith(7, BSUID);
+  });
+
+  it('fuera de las 24 h no envía', async () => {
+    const h = setup({ open: false });
+    await expect(h.service.sendText(7, BSUID, 'Hola')).rejects.toBeDefined();
+    expect(h.text).not.toHaveBeenCalled();
+  });
+});

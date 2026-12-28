@@ -21,6 +21,8 @@ export interface SellerPromptParams {
   today: string;
   /** Nombre del cliente si el canal lo entrega (Telegram da el nombre). */
   customerName?: string;
+  /** Chat de WhatsApp sin número (nombre de usuario). */
+  customerPhoneUnknown?: boolean;
   /**
    * Nombre con el que el bot se presenta (ej. "Andrea"). Vacío/undefined = usa
    * el nombre por defecto `Place`.
@@ -382,6 +384,14 @@ emojis ni expresiones coloquiales; prioriza la claridad y la cortesía formal.
 `,
 };
 
+/** Cliente de WhatsApp con nombre de usuario: no vemos su número. */
+const UNKNOWN_PHONE_BLOCK = [
+  '# Teléfono del cliente',
+  'Este cliente usa nombre de usuario y NO ves su número. Si toma un pedido con',
+  'domicilio, pídele un número de contacto junto con la dirección y guárdalo en',
+  '`customer_phone`. No se lo pidas para solo preguntar precios o datos.',
+].join('\n');
+
 export const buildSellerSystemPrompt = ({
   businessName,
   today,
@@ -400,6 +410,7 @@ export const buildSellerSystemPrompt = ({
   paymentMethods,
   paymentInstructions,
   catalogCategories,
+  customerPhoneUnknown,
 }: SellerPromptParams): string => {
   const who = customerName ? `Estás atendiendo a ${customerName}.` : '';
   const name = assistantName?.trim() || SELLER_ASSISTANT_NAME;
@@ -426,6 +437,7 @@ ${today}. ${who}
 `),
     line(personalityBlock),
     ...(ownerStyleBlock ? [ownerStyleBlock] : []),
+    ...(customerPhoneUnknown ? [UNKNOWN_PHONE_BLOCK] : []),
     line(`
 # Quién eres
 - Te llamas ${name} y representas a "${businessName}". Hablas SIEMPRE en primera

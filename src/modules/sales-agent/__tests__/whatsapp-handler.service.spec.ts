@@ -676,6 +676,46 @@ describe('WhatsappHandlerService · lo que se escribe desde el teléfono (coexis
   });
 });
 
+describe('WhatsappHandlerService · clientes sin número (nombre de usuario)', () => {
+  const BSUID = 'CO.13491208655302741918';
+
+  it('le responde a su BSUID y no inventa un teléfono en el historial', async () => {
+    const h = makeHandler(tenant());
+    await h.run([message({ from: BSUID, senderName: '@maritorres' })]);
+    expect(h.sendText).toHaveBeenCalledWith(expect.objectContaining({ to: BSUID }));
+    expect(h.record).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: BSUID, customerPhone: null }),
+    );
+    expect(h.attachPendingContext).toHaveBeenCalledWith(expect.anything(), {
+      chatId: BSUID,
+      phone: undefined,
+    });
+  });
+
+  it('respeta la toma de control de ese chat', async () => {
+    const h = makeHandler(tenant());
+    h.isPaused.mockResolvedValue(true);
+    await h.run([message({ from: BSUID })]);
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
+
+  it('si el dueño responde desde el teléfono, pausa por número y por BSUID', async () => {
+    const h = makeHandler(tenant());
+    await h.handler.processEchoes([
+      {
+        phoneNumberId: '111',
+        to: '573001112233',
+        toUserId: BSUID,
+        text: 'Ya te atiendo',
+        messageId: 'wamid.echo.bsuid',
+        sentAt: Date.now(),
+      },
+    ]);
+    expect(h.pause).toHaveBeenCalledWith(7, 'whatsapp', '573001112233');
+    expect(h.pause).toHaveBeenCalledWith(7, 'whatsapp', BSUID);
+  });
+});
+
 describe('WhatsappHandlerService · aviso al dueño', () => {
   it('con la conexión directa usa el envío que respeta la ventana de 24 h', async () => {
     const h = makeHandler(
