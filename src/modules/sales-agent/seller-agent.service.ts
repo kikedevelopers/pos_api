@@ -16,6 +16,7 @@ import {
   MAX_PROMPT_CATEGORIES,
   SELLER_ASSISTANT_NAME,
 } from './internal/seller-prompt';
+import { isBsuid } from './channels/whatsapp/whatsapp-recipient';
 import { SELLER_TOOLS } from './internal/seller-tools';
 import {
   SELLABLE_SQL,
@@ -385,6 +386,7 @@ export class SalesAgentService {
       channel: context.channel,
       today: todayUtcDate(),
       customerName: context.chatDisplayName,
+      customerPhoneUnknown: context.channel === 'whatsapp' && isBsuid(context.chatId),
       assistantName: settings.bot_name,
       personality: settings.personality,
       firstMessageOfDay: options.firstMessageOfDay,

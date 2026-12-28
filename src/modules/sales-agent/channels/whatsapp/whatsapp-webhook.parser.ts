@@ -15,7 +15,10 @@ export interface WhatsappIncomingMessage {
   phoneNumberId: string;
   /** Número visible del negocio (p. ej. "+57 300 1234567"), si viene. */
   displayPhoneNumber?: string;
-  /** wa_id del cliente (su número, formato internacional sin +). */
+  /**
+   * wa_id del cliente (su número, formato internacional sin +) o, si tiene
+   * nombre de usuario y Meta no lo envía, su BSUID.
+   */
   from: string;
   /** Vacío si es una nota de voz. */
   text: string;
@@ -28,8 +31,10 @@ export interface WhatsappIncomingMessage {
 /** Lo que una persona del negocio escribió desde su teléfono. */
 export interface WhatsappEcho {
   phoneNumberId: string;
-  /** wa_id del cliente al que le escribió. */
+  /** wa_id del cliente al que le escribió, o su BSUID si no viene el número. */
   to: string;
+  /** BSUID cuando además llegó el número: el chat puede estar bajo cualquiera. */
+  toUserId?: string;
   /** Vacío si envió una foto, un audio, un sticker... */
   text: string;
   messageId: string;
@@ -39,6 +44,7 @@ export interface WhatsappEcho {
 
 interface RawTextMessage {
   from?: string;
+  from_user_id?: string;
   id?: string;
   type?: string;
   text?: { body?: string };
@@ -47,6 +53,7 @@ interface RawTextMessage {
 
 interface RawEcho {
   to?: string;
+  to_user_id?: string;
   id?: string;
   timestamp?: string;
   text?: { body?: string };
@@ -54,7 +61,11 @@ interface RawEcho {
 
 interface RawValue {
   metadata?: { phone_number_id?: string; display_phone_number?: string };
-  contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
+  contacts?: Array<{
+    profile?: { name?: string; username?: string };
+    wa_id?: string;
+    user_id?: string;
+  }>;
   messages?: RawTextMessage[];
   message_echoes?: RawEcho[];
 }
@@ -91,16 +102,20 @@ export function parseWhatsappWebhook(body: unknown): WhatsappIncomingMessage[] {
       if (!phoneNumberId || !Array.isArray(value?.messages)) continue;
       const displayPhoneNumber = value?.metadata?.display_phone_number?.trim() || undefined;
 
-      // El nombre viene en contacts[], correlacionado por wa_id.
-      const nameByWaId = new Map<string, string>();
+      // El nombre viene en contacts[], correlacionado por wa_id o por BSUID.
+      const nameById = new Map<string, string>();
       for (const contact of value?.contacts ?? []) {
-        if (contact?.wa_id && contact.profile?.name) {
-          nameByWaId.set(contact.wa_id, contact.profile.name);
+        const username = contact?.profile?.username?.replace(/^@/, '');
+        const name = contact?.profile?.name || (username ? `@${username}` : '');
+        if (!name) continue;
+        for (const id of [contact.wa_id, contact.user_id]) {
+          if (id) nameById.set(id, name);
         }
       }
 
       for (const message of value.messages) {
-        const from = message?.from;
+        // El número manda (conserva el historial); sin él, el BSUID.
+        const from = message?.from || message?.from_user_id;
         const messageId = message?.id;
         if (!from || !messageId) continue;
         const text = message.type === 'text' ? (message.text?.body?.trim() ?? '') : '';
@@ -111,7 +126,7 @@ export function parseWhatsappWebhook(body: unknown): WhatsappIncomingMessage[] {
           ...(displayPhoneNumber ? { displayPhoneNumber } : {}),
           from,
           text,
-          senderName: nameByWaId.get(from),
+          senderName: nameById.get(from),
           messageId,
           ...(mediaId
             ? { audio: { mediaId, mimeType: message.audio?.mime_type ?? 'audio/ogg' } }
@@ -138,11 +153,13 @@ export function parseWhatsappEchoes(body: unknown, now: number = Date.now()): Wh
         continue;
       }
       for (const echo of echoes) {
-        if (!echo?.to || !echo.id) continue;
+        const to = echo?.to || echo?.to_user_id;
+        if (!to || !echo.id) continue;
         const seconds = Number(echo.timestamp);
         out.push({
           phoneNumberId,
-          to: echo.to,
+          to,
+          ...(echo.to && echo.to_user_id ? { toUserId: echo.to_user_id } : {}),
           text: echo.text?.body?.trim() ?? '',
           messageId: echo.id,
           sentAt: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : now,

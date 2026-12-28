@@ -578,3 +578,20 @@ describe('Categorías del catálogo', () => {
     expect(prompt).toMatch(/por la categoría/);
   });
 });
+
+describe('Cliente de WhatsApp sin número', () => {
+  const base = { businessName: 'Granero La 21', today: '2026-12-28' };
+
+  it('pide el teléfono solo para domicilios', () => {
+    const prompt = buildSellerSystemPrompt({ ...base, customerPhoneUnknown: true });
+    expect(prompt).toContain('# Teléfono del cliente');
+    expect(prompt).toContain('customer_phone');
+  });
+
+  it('con número conocido no agrega la sección', () => {
+    expect(buildSellerSystemPrompt(base)).not.toContain('# Teléfono del cliente');
+    expect(buildSellerSystemPrompt({ ...base, customerPhoneUnknown: false })).not.toContain(
+      '# Teléfono del cliente',
+    );
+  });
+});

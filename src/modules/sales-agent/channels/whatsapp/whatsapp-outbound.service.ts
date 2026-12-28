@@ -11,6 +11,7 @@ import type { WhatsappConfig } from '@/config/whatsapp.config';
 import { WhatsappClient } from './whatsapp.client';
 import { WhatsappConnectionService, type WhatsappCredentials } from './whatsapp-connection.service';
 import { toWhatsappNumber } from './whatsapp-phone';
+import { isBsuid } from './whatsapp-recipient';
 import {
   OWNER_NOTICE_TEMPLATE,
   TEMPLATE_LANGUAGE,
@@ -138,6 +139,10 @@ export class WhatsappOutboundService {
   }
 
   private requireNumber(rawPhone: string): string {
+    // Chat sin número (cliente con nombre de usuario): se responde a su BSUID.
+    if (isBsuid(rawPhone)) {
+      return rawPhone;
+    }
     const number = toWhatsappNumber(rawPhone);
     if (!number) {
       throw new BadRequestException({
