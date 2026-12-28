@@ -742,7 +742,7 @@ describe('SellerCartService · productos no disponibles', () => {
       const result = await h.service.setItem(key, 5, 1, undefined, undefined, policy);
       expect(result).toMatchObject({
         status: 'out_of_stock',
-        message: expect.stringContaining('no está disponible por el momento'),
+        message: expect.stringContaining('próximamente estará disponible'),
       });
       expect(h.current()).toBeNull();
     },

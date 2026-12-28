@@ -61,6 +61,8 @@ export interface SellerPromptParams {
   paymentInstructions?: string;
   /** Categorías con productos vendibles. Vacío/undefined = no se agrega el bloque. */
   catalogCategories?: readonly string[];
+  /** Productos marcados «fuera de stock» hoy. */
+  unavailableProducts?: readonly string[];
 }
 
 /** Tope de categorías en el prompt: suficiente para orientar sin inflarlo. */
@@ -71,6 +73,31 @@ export const MAX_PROMPT_CATEGORIES = 80;
  * ("¿venden productos venezolanos?") y no por un producto. Con la lista, el
  * vendedor sabe que existe y busca por la categoría antes de responder.
  */
+export const MAX_PROMPT_UNAVAILABLE = 200;
+
+/** Cómo se le dice al cliente que algo que sí se vende no hay ahora. */
+export const UNAVAILABLE_REPLY_GUIDE =
+  'dile que SÍ lo vendemos, pero que de momento no hay en stock y que próximamente estará disponible (con tus palabras, sin prometer una fecha)';
+
+/** Lista viva de agotados: manda sobre lo que se haya dicho antes en la charla. */
+export const buildUnavailableBlock = (names?: readonly string[]): string | null => {
+  const list = (names ?? [])
+    .map((name) => ownerText(name))
+    .filter(Boolean)
+    .slice(0, MAX_PROMPT_UNAVAILABLE);
+  if (list.length === 0) {
+    return null;
+  }
+  return [
+    '# Agotados en este momento (lista actualizada: manda sobre todo lo anterior)',
+    ...list.map((name) => `- ${name}`),
+    'NUNCA los ofrezcas, los sugieras, los incluyas en listas ni los anotes, AUNQUE',
+    'antes en esta charla hayas dicho que había o hayas dado su precio como disponible.',
+    `Si el cliente pregunta por uno o lo pide, ${UNAVAILABLE_REPLY_GUIDE}, y ofrécele`,
+    'una alternativa que sí haya.',
+  ].join('\n');
+};
+
 export const buildCategoriesBlock = (categories?: readonly string[]): string | null => {
   const names = [
     ...new Set((categories ?? []).map((name) => ownerText(name)).filter(Boolean)),
@@ -199,8 +226,8 @@ export const buildOwnerStyleBlock = (style?: SellerOwnerStyle): string | null =>
 /** Reglas de stock según la política del negocio (sección "Reglas de oro"). */
 const STOCK_RULES: Record<SellerStockPolicy, string> = {
   inform: `- Un producto con "available": false NO ESTÁ DISPONIBLE: nunca lo listes como
-  disponible, no lo sugieras ni lo anotes. Si preguntan por él, di que no está
-  disponible por el momento (no que no lo manejan).
+  disponible, no lo sugieras ni lo anotes. Si preguntan por él, di que sí lo
+  venden pero de momento no hay en stock y que próximamente estará disponible.
 - SIEMPRE que te pregunten el precio de algo, DÁLO de inmediato, exista o no
   existencia. Primero el precio; si está agotado, acláralo DESPUÉS con tacto.
   Jamás te niegues a dar un precio ni respondas solo "no hay"; eso frustra y
@@ -214,8 +241,8 @@ const STOCK_RULES: Record<SellerStockPolicy, string> = {
   ofrece una alternativa parecida o tomar el pedido para cuando llegue.`,
   offer_always: `- SIEMPRE que te pregunten el precio de algo, DÁLO de inmediato.
 - ÚNICA EXCEPCIÓN: un producto con "available": false está agotado. No lo
-  ofrezcas ni lo anotes; si lo piden, di que no está disponible por el momento
-  (no que no lo manejan) y ofrece otro.
+  ofrezcas ni lo anotes; si lo piden, di que sí lo venden pero de momento no
+  hay en stock, que próximamente estará disponible, y ofrece otro.
 - DISPONIBILIDAD: el negocio gestiona sus existencias por su cuenta. Ofrece y
   vende TODOS los productos del inventario con normalidad. NUNCA hables de
   existencias, stock, unidades disponibles ni digas que algo está agotado o
@@ -416,6 +443,7 @@ export const buildSellerSystemPrompt = ({
   paymentMethods,
   paymentInstructions,
   catalogCategories,
+  unavailableProducts,
   customerPhoneUnknown,
 }: SellerPromptParams): string => {
   const who = customerName ? `Estás atendiendo a ${customerName}.` : '';
@@ -423,6 +451,7 @@ export const buildSellerSystemPrompt = ({
   const personalityBlock = PERSONALITY_BLOCKS[personality] ?? PERSONALITY_BLOCKS.amable_profesional;
   const ownerStyleBlock = buildOwnerStyleBlock(ownerStyle);
   const categoriesBlock = buildCategoriesBlock(catalogCategories);
+  const unavailableBlock = buildUnavailableBlock(unavailableProducts);
   const greetingBlock =
     firstMessageOfDay === undefined
       ? null
@@ -464,6 +493,7 @@ ${today}. ${who}
       }),
     ),
     ...(categoriesBlock ? [categoriesBlock] : []),
+    ...(unavailableBlock ? [unavailableBlock] : []),
     ...(greetingBlock ? [line(greetingBlock)] : []),
     line(`
 # Cómo vendes (vendedor ganador)

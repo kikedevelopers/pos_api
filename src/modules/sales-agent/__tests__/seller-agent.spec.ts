@@ -252,6 +252,34 @@ describe('SalesAgentService.handleMessage', () => {
     expect(prompt).toContain('«Datáfono solo en domicilios»');
   });
 
+  it('los agotados llegan al prompt y se leen de nuevo en cada respuesta', async () => {
+    const { service, streamRound, dataSource } = makeService();
+    let soldOut = [{ unavailable_name: 'CERVEZA POLAR LIGHT LATA' }];
+    (dataSource.query as jest.Mock).mockImplementation(async (sql: string) =>
+      /AS unavailable_name/.test(sql) ? soldOut : [{ name: 'Esencia & Grano' }],
+    );
+    streamRound.mockResolvedValue(round({ text: 'Claro' }));
+
+    await service.handleMessage(CONTEXT, turns);
+    expect(systemText(streamRound)).toContain('- CERVEZA POLAR LIGHT LATA');
+
+    soldOut = [];
+    streamRound.mockClear();
+    await service.handleMessage(CONTEXT, turns);
+    expect(systemText(streamRound)).not.toContain('# Agotados en este momento');
+  });
+
+  it('si falla la lectura de agotados, el agente responde igual', async () => {
+    const { service, streamRound, dataSource } = makeService();
+    (dataSource.query as jest.Mock).mockImplementation(async (sql: string) => {
+      if (/AS unavailable_name/.test(sql)) throw new Error('boom');
+      return [{ name: 'Esencia & Grano' }];
+    });
+    streamRound.mockResolvedValueOnce(round({ text: 'Hola' }));
+
+    await expect(service.handleMessage(CONTEXT, turns)).resolves.toMatchObject({ reply: 'Hola' });
+  });
+
   it('las categorías del catálogo llegan al prompt', async () => {
     const { service, streamRound, dataSource } = makeService();
     (dataSource.query as jest.Mock).mockImplementation(async (sql: string) =>

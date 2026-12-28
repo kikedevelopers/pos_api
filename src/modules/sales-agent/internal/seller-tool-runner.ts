@@ -82,7 +82,7 @@ const FAMILIES_NOTE =
 
 /** Vale para cualquier política: lo no disponible no se ofrece ni se anota. */
 const UNAVAILABLE_NOTE =
-  ' Una presentación con "available": false NO ESTÁ DISPONIBLE: no la ofrezcas para la venta, no la incluyas en listas ni sugerencias y no la anotes. Si el cliente pregunta por ella o la pide, NO digas que no la manejan: dile que no está disponible por el momento y ofrécele una alternativa disponible.';
+  ' Una presentación con "available": false NO ESTÁ DISPONIBLE: no la ofrezcas para la venta, no la incluyas en listas ni sugerencias y no la anotes. Si el cliente pregunta por ella o la pide, NO digas que no la manejan: dile que SÍ lo vendemos, pero que de momento no hay en stock y que próximamente estará disponible, y ofrécele una alternativa disponible.';
 
 const SEARCH_NOTE_INFORM =
   FAMILIES_NOTE +

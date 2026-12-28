@@ -155,7 +155,7 @@ export type CancelOrderResult =
  */
 const outOfStock = (name: string): SetItemResult => ({
   status: 'out_of_stock',
-  message: `NO se cambió el pedido: ${name} no está disponible por el momento. Díselo así al cliente y ofrécele una alternativa; no prometas que habrá.`,
+  message: `NO se cambió el pedido: ${name} está agotado. Dile al cliente que sí lo vendemos pero de momento no hay en stock, que próximamente estará disponible (sin fecha), y ofrécele una alternativa.`,
 });
 
 @Injectable()

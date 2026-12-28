@@ -595,3 +595,24 @@ describe('Cliente de WhatsApp sin número', () => {
     );
   });
 });
+
+describe('Productos agotados en el prompt', () => {
+  const base = { businessName: 'Esencia & Grano', today: '2026-12-28' };
+
+  it('lista los agotados y manda sobre lo dicho antes en la charla', () => {
+    const prompt = buildSellerSystemPrompt({
+      ...base,
+      unavailableProducts: ['CERVEZA POLAR LIGHT LATA', 'BAJO 0'],
+    });
+    expect(prompt).toContain('# Agotados en este momento');
+    expect(prompt).toContain('- CERVEZA POLAR LIGHT LATA\n- BAJO 0');
+    expect(prompt).toContain('AUNQUE\nantes en esta charla');
+    expect(prompt).toContain('próximamente estará disponible');
+  });
+
+  it.each([undefined, [], ['  ']])('sin agotados no agrega la sección (%s)', (names) => {
+    expect(buildSellerSystemPrompt({ ...base, unavailableProducts: names })).not.toContain(
+      '# Agotados en este momento',
+    );
+  });
+});

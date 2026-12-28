@@ -1149,7 +1149,7 @@ describe('SellerToolRunner · productos no disponibles', () => {
     async (policy) => {
       const { presentation, note, query } = await search({ marked_out: true }, policy);
       expect(presentation).toMatchObject({ name: 'RON CACIQUE', available: false });
-      expect(note).toContain('no está disponible por el momento');
+      expect(note).toContain('próximamente estará disponible');
       expect(query.mock.calls[0][0]).toContain('catalog_out_of_stock');
     },
   );
