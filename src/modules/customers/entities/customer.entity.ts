@@ -13,6 +13,7 @@ import {
 import { NumericTransformer } from '@/common/utils/numeric-transformer';
 import { Company } from '@/modules/companies/entities/company.entity';
 import { CustomerCategory } from '@/modules/customer-categories/entities/customer-category.entity';
+import type { TagRef } from '@/modules/tags/entities/tag.entity';
 
 /**
  * Tipo de persona del cliente. Espejo de `placepos/src/main/database/enums/PersonType`.
@@ -127,6 +128,9 @@ export class Customer {
   })
   @JoinColumn({ name: 'category_id' })
   category!: CustomerCategory | null;
+
+  /** No es columna: la llena `AttachCustomerTagsAction` desde `customer_tags`. */
+  tags?: TagRef[];
 
   // --------------------------------------------------------------------------
   // Identidad fiscal (Facturación Electrónica) — CLOUD-ONLY.

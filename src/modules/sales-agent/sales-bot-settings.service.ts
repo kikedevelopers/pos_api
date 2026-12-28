@@ -15,7 +15,6 @@ import {
   MAX_SALES_BOT_PAYMENT_INSTRUCTIONS_LEN,
   MAX_SALES_BOT_PICKUP_ADDRESS_LEN,
   SALES_BOT_DELIVERY_MODE_VALUES,
-  MAX_SALES_BOT_STYLE_LEN,
   SALES_BOT_PAYMENT_METHOD_VALUES,
   SALES_BOT_STOCK_POLICIES,
   SalesBotSettingsEntity,
@@ -76,6 +75,19 @@ const STYLE_FIELDS = ['greeting_style', 'selling_style', 'closing_style'] as con
 /** Recorta y colapsa espacios/saltos: el texto va a una sola línea del prompt. */
 export const normalizeFreeText = (value: string): string => value.replace(/\s+/g, ' ').trim();
 
+/**
+ * Texto largo del dueño: conserva sus líneas y párrafos (ahí van mensajes que
+ * el agente repite tal cual). Solo limpia espacios sobrantes y líneas en blanco
+ * de más.
+ */
+export const normalizeMultilineText = (value: string): string =>
+  value
+    .replace(/\r\n?/g, '\n')
+    .replace(/(\S)[^\S\n]+/g, '$1 ')
+    .replace(/[^\S\n]+$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
 /** Formas de pago válidas, sin duplicados y en el orden canónico. */
 export const normalizePaymentMethods = (values: readonly unknown[]): SalesBotPaymentMethod[] =>
   SALES_BOT_PAYMENT_METHOD_VALUES.filter((method) => values.includes(method));
@@ -118,13 +130,7 @@ export class SalesBotSettingsService {
     for (const field of STYLE_FIELDS) {
       const raw = input[field];
       if (raw === undefined) continue;
-      const text = normalizeFreeText(raw);
-      if (text.length > MAX_SALES_BOT_STYLE_LEN) {
-        throw new BadRequestException(
-          `Cada indicación de estilo admite máximo ${MAX_SALES_BOT_STYLE_LEN} caracteres.`,
-        );
-      }
-      styles[field] = text;
+      styles[field] = normalizeMultilineText(raw);
     }
 
     let paymentMethods: SalesBotPaymentMethod[] | undefined;

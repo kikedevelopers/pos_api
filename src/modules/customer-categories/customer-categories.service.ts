@@ -7,6 +7,7 @@ import {
 } from './actions/create-customer-category.action';
 import { FindAllCustomerCategoriesAction } from './actions/find-all-customer-categories.action';
 import { FindCustomerCategoryAction } from './actions/find-customer-category.action';
+import { RestoreCustomerCategoryAction } from './actions/restore-customer-category.action';
 import { UpdateCustomerCategoryAction } from './actions/update-customer-category.action';
 import type { CreateCustomerCategoryDto } from './dto/create-customer-category.dto';
 import type { UpdateCustomerCategoryDto } from './dto/update-customer-category.dto';
@@ -24,10 +25,11 @@ export class CustomerCategoriesService {
     private readonly createAction: CreateCustomerCategoryAction,
     private readonly updateAction: UpdateCustomerCategoryAction,
     private readonly archiveAction: ArchiveCustomerCategoryAction,
+    private readonly restoreAction: RestoreCustomerCategoryAction,
   ) {}
 
-  findAll(companyId: number): Promise<CustomerCategory[]> {
-    return this.findAllAction.execute(companyId);
+  findAll(companyId: number, includeArchived = false): Promise<CustomerCategory[]> {
+    return this.findAllAction.execute(companyId, includeArchived);
   }
 
   findOne(id: number, companyId: number): Promise<CustomerCategory> {
@@ -48,5 +50,9 @@ export class CustomerCategoriesService {
 
   archive(id: number, companyId: number): Promise<{ archived: true }> {
     return this.archiveAction.execute(id, companyId);
+  }
+
+  restore(id: number, companyId: number): Promise<CustomerCategory> {
+    return this.restoreAction.execute(id, companyId);
   }
 }

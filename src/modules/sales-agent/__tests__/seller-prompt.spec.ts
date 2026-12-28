@@ -490,9 +490,18 @@ describe('Estilo propio del dueño', () => {
     expect(block).toMatch(/gana la regla/);
   });
 
-  it('colapsa saltos de línea y neutraliza las comillas de cita', () => {
-    const block = buildOwnerStyleBlock({ greeting: 'Hola\n\n«vecino»' }) ?? '';
-    expect(block).toContain('- Al saludar: «Hola "vecino"»');
+  it('conserva las líneas del dueño y neutraliza las comillas de cita', () => {
+    const block = buildOwnerStyleBlock({ greeting: 'Hola\r\n\n«vecino»\n📍 Cra. 4A' }) ?? '';
+    expect(block).toContain('- Al saludar: «Hola\n\n  "vecino"\n  📍 Cra. 4A»');
+    expect(block).toContain('conserva sus saltos de línea');
+  });
+
+  it('el mensaje del dueño llega con sus líneas al prompt completo', () => {
+    const prompt = buildSellerSystemPrompt({
+      ...base,
+      ownerStyle: { selling: 'Responde exactamente:\n📍 Cra. 4A\n⏰ Lun a Sáb' },
+    });
+    expect(prompt).toContain('«Responde exactamente:\n  📍 Cra. 4A\n  ⏰ Lun a Sáb»');
   });
 
   it('el prompt ubica el estilo después de la personalidad', () => {

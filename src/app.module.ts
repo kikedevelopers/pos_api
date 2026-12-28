@@ -42,6 +42,7 @@ import { CompaniesModule } from './modules/companies/companies.module';
 import { CreditNotesModule } from './modules/credit-notes/credit-notes.module';
 import { CreditsModule } from './modules/credits/credits.module';
 import { CustomerCategoriesModule } from './modules/customer-categories/customer-categories.module';
+import { TagsModule } from './modules/tags/tags.module';
 import { ComandasModule } from './modules/comandas/comandas.module';
 import { SalonsModule } from './modules/salons/salons.module';
 import { LendingModule } from './lending/lending.module';
@@ -234,6 +235,7 @@ import { WalletsModule } from './modules/wallets/wallets.module';
     // Fase 4 — Personas externas.
     CustomersModule,
     CustomerCategoriesModule,
+    TagsModule,
     SalonsModule,
     // Contexto de préstamos (aislado; ver src/lending/README.md).
     LendingModule,

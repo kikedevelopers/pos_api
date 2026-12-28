@@ -151,13 +151,13 @@ describe('SalesBotSettingsService · estilo propio', () => {
     expect(result.closing_style).toBe('Recuerda el domicilio gratis');
   });
 
-  it('guarda cada etapa colapsando espacios y saltos de línea', async () => {
+  it('guarda cada etapa sin espacios sobrantes y con sus líneas', async () => {
     const { service, repo } = makeService(null);
     const result = await service.update(7, {
       greeting_style: '  Hola,\n\n  ¿qué receta   preparas? ',
       closing_style: 'Cierra con\tcalidez',
     });
-    expect(result.greeting_style).toBe('Hola, ¿qué receta preparas?');
+    expect(result.greeting_style).toBe('Hola,\n\n  ¿qué receta preparas?');
     expect(result.closing_style).toBe('Cierra con calidez');
     expect(result.selling_style).toBe('');
     expect(repo.save).toHaveBeenCalled();
@@ -176,20 +176,26 @@ describe('SalesBotSettingsService · estilo propio', () => {
     expect(result.closing_style).toBe('');
   });
 
-  it('acepta exactamente 500 caracteres', async () => {
-    const { service } = makeService(null);
-    const result = await service.update(7, { selling_style: 'a'.repeat(500) });
-    expect(result.selling_style).toHaveLength(500);
-  });
-
   it.each(['greeting_style', 'selling_style', 'closing_style'] as const)(
-    'rechaza %s de más de 500 caracteres sin guardar',
+    'guarda %s completo, sin límite de longitud',
     async (field) => {
       const { service, repo } = makeService(null);
-      await expect(service.update(7, { [field]: 'a'.repeat(501) })).rejects.toBeInstanceOf(
-        BadRequestException,
-      );
-      expect(repo.save).not.toHaveBeenCalled();
+      const result = await service.update(7, { [field]: 'a'.repeat(20000) });
+      expect(result[field]).toHaveLength(20000);
+      expect(repo.save).toHaveBeenCalled();
+    },
+  );
+});
+
+describe('SalesBotSettingsService · formato de la forma de vender', () => {
+  it.each(['greeting_style', 'selling_style', 'closing_style'] as const)(
+    'conserva las líneas y párrafos de %s',
+    async (field) => {
+      const { service } = makeService(null);
+      const result = await service.update(7, {
+        [field]: 'Responde así:\r\n📍  Cra. 4A   \n\n\n\n  - Lun a Sáb\t8 a 4  ',
+      });
+      expect(result[field]).toBe('Responde así:\n📍 Cra. 4A\n\n  - Lun a Sáb 8 a 4');
     },
   );
 });

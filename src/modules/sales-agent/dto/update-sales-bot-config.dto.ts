@@ -23,7 +23,6 @@ import {
   SALES_BOT_DELIVERY_MODE_VALUES,
   type SalesBotDeliveryMode,
   MAX_SALES_BOT_PAYMENT_INSTRUCTIONS_LEN,
-  MAX_SALES_BOT_STYLE_LEN,
   SALES_BOT_PAYMENT_METHOD_VALUES,
   SALES_BOT_STOCK_POLICY_VALUES,
   type SalesBotPaymentMethod,
@@ -65,29 +64,26 @@ export class UpdateSalesBotSettingsDto {
 
   @ApiPropertyOptional({
     example: 'Saluda con "¡Hola, vecino!" y pregunta qué receta va a preparar.',
-    description: 'Cómo quiere el dueño que salude. Máx. 500. Vacío = el tono del preset.',
+    description: 'Cómo quiere el dueño que salude. Sin límite de longitud. Vacío = el tono del preset.',
   })
   @IsOptional()
   @IsString()
-  @MaxLength(MAX_SALES_BOT_STYLE_LEN)
   greeting_style?: string;
 
   @ApiPropertyOptional({
     example: 'Recomienda primero los productos de la casa y explica cómo se usan.',
-    description: 'Cómo quiere el dueño que asesore y aborde la venta. Máx. 500.',
+    description: 'Cómo quiere el dueño que asesore y aborde la venta. Sin límite de longitud.',
   })
   @IsOptional()
   @IsString()
-  @MaxLength(MAX_SALES_BOT_STYLE_LEN)
   selling_style?: string;
 
   @ApiPropertyOptional({
     example: 'Al cerrar, recuerda que el domicilio es gratis desde $ 50.000.',
-    description: 'Cómo quiere el dueño que cierre la venta. Máx. 500.',
+    description: 'Cómo quiere el dueño que cierre la venta. Sin límite de longitud.',
   })
   @IsOptional()
   @IsString()
-  @MaxLength(MAX_SALES_BOT_STYLE_LEN)
   closing_style?: string;
 
   @ApiPropertyOptional({

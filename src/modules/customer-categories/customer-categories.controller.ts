@@ -8,6 +8,7 @@ import {
   ParseIntPipe,
   Post,
   Put,
+  Query,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -41,6 +42,7 @@ import { UpdateCustomerCategoryDto } from './dto/update-customer-category.dto';
  *   POST   /customer-categories
  *   PUT    /customer-categories/:id
  *   PUT    /customer-categories/:id/archive
+ *   PUT    /customer-categories/:id/restore
  *
  * Autorización:
  *   - Reads: cualquier usuario autenticado de la company.
@@ -59,11 +61,14 @@ export class CustomerCategoriesController {
   constructor(private readonly service: CustomerCategoriesService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Listar categorías de cliente no archivadas' })
+  @ApiOperation({ summary: 'Listar categorías de cliente (archivadas solo si se piden)' })
   @ApiResponse({ status: HttpStatus.OK, type: [CustomerCategoryResponseDto] })
   @ApiResponse({ status: HttpStatus.UNAUTHORIZED, description: 'Token ausente o inválido' })
-  async findAll(@CurrentCompany() companyId: number): Promise<CustomerCategoryResponseDto[]> {
-    const categories = await this.service.findAll(companyId);
+  async findAll(
+    @CurrentCompany() companyId: number,
+    @Query('include_archived') includeArchived?: string,
+  ): Promise<CustomerCategoryResponseDto[]> {
+    const categories = await this.service.findAll(companyId, includeArchived === 'true');
     return categories.map(toCustomerCategoryResponseDto);
   }
 
@@ -134,5 +139,21 @@ export class CustomerCategoriesController {
     @CurrentCompany() companyId: number,
   ): Promise<ArchiveCustomerCategoryResponseDto> {
     return this.service.archive(id, companyId);
+  }
+
+  @Put(':id/restore')
+  @HttpCode(HttpStatus.OK)
+  @Roles('owner', 'manager')
+  @RequirePermission('canAccessCustomers')
+  @ApiOperation({ summary: 'Restaurar categoría de cliente archivada' })
+  @ApiParam({ name: 'id', type: 'integer', example: 1 })
+  @ApiResponse({ status: HttpStatus.OK, type: CustomerCategoryResponseDto })
+  @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'Categoría no encontrada' })
+  @ApiResponse({ status: HttpStatus.CONFLICT, description: 'Nombre duplicado' })
+  async restore(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentCompany() companyId: number,
+  ): Promise<CustomerCategoryResponseDto> {
+    return toCustomerCategoryResponseDto(await this.service.restore(id, companyId));
   }
 }

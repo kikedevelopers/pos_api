@@ -5,6 +5,7 @@ import { ArchiveCustomerCategoryAction } from './actions/archive-customer-catego
 import { CreateCustomerCategoryAction } from './actions/create-customer-category.action';
 import { FindAllCustomerCategoriesAction } from './actions/find-all-customer-categories.action';
 import { FindCustomerCategoryAction } from './actions/find-customer-category.action';
+import { RestoreCustomerCategoryAction } from './actions/restore-customer-category.action';
 import { UpdateCustomerCategoryAction } from './actions/update-customer-category.action';
 import { CustomerCategoriesController } from './customer-categories.controller';
 import { CustomerCategoriesService } from './customer-categories.service';
@@ -26,6 +27,7 @@ import { CustomerCategory } from './entities/customer-category.entity';
     CreateCustomerCategoryAction,
     UpdateCustomerCategoryAction,
     ArchiveCustomerCategoryAction,
+    RestoreCustomerCategoryAction,
   ],
   exports: [CustomerCategoriesService, TypeOrmModule],
 })

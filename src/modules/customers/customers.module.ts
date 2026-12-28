@@ -6,6 +6,7 @@ import { CashRegisterModule } from '@/modules/cash-register/cash-register.module
 import { FinancialMovementsModule } from '@/modules/financial-movements/financial-movements.module';
 
 import { ArchiveCustomerAction } from './actions/archive-customer.action';
+import { AttachCustomerTagsAction } from './actions/attach-customer-tags.action';
 import { CreateCustomerAdvanceAction } from './actions/create-customer-advance.action';
 import { CreateCustomerAction } from './actions/create-customer.action';
 import { FindAllCustomersAction } from './actions/find-all-customers.action';
@@ -55,6 +56,7 @@ import { Customer } from './entities/customer.entity';
     ArchiveCustomerAction,
     CreateCustomerAdvanceAction,
     ListCustomerAdvancesAction,
+    AttachCustomerTagsAction,
   ],
   exports: [CustomersService, TypeOrmModule],
 })
