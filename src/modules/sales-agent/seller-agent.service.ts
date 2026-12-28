@@ -14,9 +14,11 @@ import { buildSellerGreeting, timeOfDayFromHour } from './internal/greeting';
 import {
   buildSellerSystemPrompt,
   MAX_PROMPT_CATEGORIES,
+  MAX_PROMPT_UNAVAILABLE,
   SELLER_ASSISTANT_NAME,
 } from './internal/seller-prompt';
 import { isBsuid } from './channels/whatsapp/whatsapp-recipient';
+import { MARKED_OUT_SQL } from './internal/availability';
 import { SELLER_TOOLS } from './internal/seller-tools';
 import {
   SELLABLE_SQL,
@@ -400,6 +402,8 @@ export class SalesAgentService {
       paymentMethods: settings.payment_methods,
       paymentInstructions: settings.payment_instructions,
       catalogCategories: business.categories,
+      // Sin caché y en cada respuesta: lo que se marca agotado rige al instante.
+      unavailableProducts: await this.unavailableProducts(context.companyId),
       cartBlock: context.conversation ? describeCartForPrompt(cart, deliveryOptions) : undefined,
     });
     // Las herramientas también obedecen la política de stock (ocultan el stock
@@ -650,6 +654,30 @@ export class SalesAgentService {
     };
     this.profileCache.set(companyId, { profile, at: Date.now() });
     return profile;
+  }
+
+  /**
+   * Productos marcados «fuera de stock». Van en el prompt para que el agente no
+   * los ofrezca de memoria (por lo dicho antes en la charla) sin volver a buscar.
+   */
+  private async unavailableProducts(companyId: number): Promise<string[]> {
+    try {
+      const access = accessibleProductsPredicate('p', companyId, 1);
+      const rows = await this.dataSource.query<Array<{ unavailable_name?: string | null }>>(
+        `SELECT p.name AS unavailable_name
+           FROM products p
+          WHERE ${access.sql}
+            AND ${SELLABLE_SQL}
+            AND ${MARKED_OUT_SQL}
+          ORDER BY p.name ASC
+          LIMIT $${access.params.length + 1}`,
+        [...access.params, MAX_PROMPT_UNAVAILABLE],
+      );
+      return rows.map((r) => r.unavailable_name?.trim() ?? '').filter((name) => name.length > 0);
+    } catch (error) {
+      this.logger.warn({ err: error }, 'No se pudieron leer los productos agotados');
+      return [];
+    }
   }
 
   /**
