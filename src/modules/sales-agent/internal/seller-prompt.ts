@@ -198,7 +198,10 @@ export const buildOwnerStyleBlock = (style?: SellerOwnerStyle): string | null =>
 
 /** Reglas de stock según la política del negocio (sección "Reglas de oro"). */
 const STOCK_RULES: Record<SellerStockPolicy, string> = {
-  inform: `- SIEMPRE que te pregunten el precio de algo, DÁLO de inmediato, exista o no
+  inform: `- Un producto con "available": false NO ESTÁ DISPONIBLE: nunca lo listes como
+  disponible, no lo sugieras ni lo anotes. Si preguntan por él, di que no está
+  disponible por el momento (no que no lo manejan).
+- SIEMPRE que te pregunten el precio de algo, DÁLO de inmediato, exista o no
   existencia. Primero el precio; si está agotado, acláralo DESPUÉS con tacto.
   Jamás te niegues a dar un precio ni respondas solo "no hay"; eso frustra y
   pierde la venta.
@@ -210,6 +213,9 @@ const STOCK_RULES: Record<SellerStockPolicy, string> = {
 - Si algo está agotado, di el precio igual y aclara que ahora no hay existencia;
   ofrece una alternativa parecida o tomar el pedido para cuando llegue.`,
   offer_always: `- SIEMPRE que te pregunten el precio de algo, DÁLO de inmediato.
+- ÚNICA EXCEPCIÓN: un producto con "available": false está agotado. No lo
+  ofrezcas ni lo anotes; si lo piden, di que no está disponible por el momento
+  (no que no lo manejan) y ofrece otro.
 - DISPONIBILIDAD: el negocio gestiona sus existencias por su cuenta. Ofrece y
   vende TODOS los productos del inventario con normalidad. NUNCA hables de
   existencias, stock, unidades disponibles ni digas que algo está agotado o

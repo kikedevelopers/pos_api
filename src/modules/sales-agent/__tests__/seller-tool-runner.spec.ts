@@ -266,7 +266,7 @@ describe('SellerToolRunner · pedido en curso', () => {
       withConversation,
     );
 
-    expect(cart.setItem).toHaveBeenCalledWith(conversation, 5, 2, undefined, undefined);
+    expect(cart.setItem).toHaveBeenCalledWith(conversation, 5, 2, undefined, undefined, undefined);
     expect(result.response).toMatchObject({
       status: 'ok',
       cart: {
@@ -295,7 +295,7 @@ describe('SellerToolRunner · pedido en curso', () => {
       withConversation,
     );
 
-    expect(cart.setItem).toHaveBeenCalledWith(conversation, 48446, undefined, 2000, undefined);
+    expect(cart.setItem).toHaveBeenCalledWith(conversation, 48446, undefined, 2000, undefined, undefined);
     expect(String(result.response.message)).toMatch(/^Pidió \$ 2\.000: se anotó 1 × PAQ\. /);
   });
 
@@ -313,7 +313,7 @@ describe('SellerToolRunner · pedido en curso', () => {
       withConversation,
     );
 
-    expect(cart.setItem).toHaveBeenCalledWith(conversation, 45924, undefined, undefined, weight);
+    expect(cart.setItem).toHaveBeenCalledWith(conversation, 45924, undefined, undefined, weight, undefined);
     expect(result.response).toEqual({
       status: 'weight_offer',
       message: 'NO se anotó todavía. 1 arroba = 25 × MANI LIBRA',
@@ -1106,5 +1106,67 @@ describe('SellerToolRunner · show_product_photo (fotos de productos)', () => {
     expect(families[0].presentations[0].has_photo).toBe(true);
     expect(families[0].presentations[1]).not.toHaveProperty('has_photo');
     expect(String(query.mock.calls.at(-1)?.[0])).toMatch(/AS has_photo/);
+  });
+});
+
+describe('SellerToolRunner · productos no disponibles', () => {
+  const row = (overrides: Record<string, unknown>) => ({
+    family_id: '1',
+    family_name: 'RON CACIQUE',
+    id: '1',
+    name: 'RON CACIQUE',
+    sku_code: null,
+    bar_code: null,
+    parent_id: null,
+    stock: '10',
+    parent_stock: null,
+    product_type: 'SIMPLE',
+    category: null,
+    packaging: null,
+    packaging_value: null,
+    prices: [{ name: '', sale_price: '68000' }],
+    ...overrides,
+  });
+
+  const search = async (
+    overrides: Record<string, unknown>,
+    stockPolicy: 'inform' | 'offer_always',
+  ) => {
+    const query = jest.fn().mockResolvedValue([row(overrides)]);
+    const result = await makeRunner(query).execute(
+      { name: 'search_products', args: { query: 'ron' } },
+      { ...context, stockPolicy },
+    );
+    const response = result.response as {
+      note: string;
+      families: Array<{ presentations: Array<Record<string, unknown>> }>;
+    };
+    return { presentation: response.families[0].presentations[0], note: response.note, query };
+  };
+
+  it.each(['inform', 'offer_always'] as const)(
+    'el marcado sigue apareciendo, como no disponible (%s)',
+    async (policy) => {
+      const { presentation, note, query } = await search({ marked_out: true }, policy);
+      expect(presentation).toMatchObject({ name: 'RON CACIQUE', available: false });
+      expect(note).toContain('no está disponible por el momento');
+      expect(query.mock.calls[0][0]).toContain('catalog_out_of_stock');
+    },
+  );
+
+  it('sin stock: no disponible con «avisar», disponible con «ofrecer siempre»', async () => {
+    expect((await search({ stock: '0' }, 'inform')).presentation.available).toBe(false);
+    expect((await search({ stock: '0' }, 'offer_always')).presentation).not.toHaveProperty(
+      'available',
+    );
+  });
+
+  it('las sugerencias de lo más vendido excluyen los marcados', async () => {
+    const query = jest.fn().mockResolvedValue([]);
+    await makeRunner(query).execute(
+      { name: 'get_popular_products', args: {} },
+      { ...context, stockPolicy: 'offer_always' },
+    );
+    expect(query.mock.calls[0][0]).toContain('AND NOT (p.catalog_out_of_stock');
   });
 });

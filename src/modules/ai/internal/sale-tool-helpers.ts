@@ -226,6 +226,8 @@ export interface SellableProduct {
 
 /** Fila de `buildSellableDetailsSql` (decimales como string, tal cual pg). */
 export interface SellableDetailRow {
+  /** «Marcar como fuera de stock» (propia o del base). */
+  marked_out?: boolean;
   id: string;
   name: string;
   sku_code: string | null;

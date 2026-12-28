@@ -118,6 +118,7 @@ interface SaleLineRow {
   family_name: string;
   category: string | null;
   in_stock: boolean;
+  marked_out?: boolean;
   last_restock: Date | string | null;
 }
 
@@ -569,6 +570,7 @@ export class FollowUpService {
         fam.name AS family_name,
         cat.name AS category,
         (fam.stock > 0) AS in_stock,
+        fam.catalog_out_of_stock AS marked_out,
         (
           SELECT MAX(pl.created_at)
             FROM purchase_lines pl
@@ -609,8 +611,9 @@ export class FollowUpService {
         last_bought: dayjs(lastAt).tz('America/Bogota').format('YYYY-MM-DD'),
         last_at: lastAt,
         times: (existing?.times ?? 0) + 1,
-        in_stock: hideStock ? null : Boolean(row.in_stock),
-        restocked: !hideStock && restockAt > lastAt,
+        // La marca «fuera de stock» vale aunque el negocio no hable de existencias.
+        in_stock: row.marked_out === true ? false : hideStock ? null : Boolean(row.in_stock),
+        restocked: !hideStock && row.marked_out !== true && restockAt > lastAt,
       });
     }
 
@@ -660,6 +663,7 @@ export class FollowUpService {
          AND ${SELLABLE_SQL}
          AND p.parent_id IS NULL
          AND NOT (p.id = ANY($4::bigint[]))
+         AND p.catalog_out_of_stock = false
          ${hideStock ? '' : 'AND p.stock > 0'}
        ORDER BY
          (p.id = ANY($3::bigint[])) DESC,
