@@ -15,6 +15,8 @@ import {
   SELLER_ROUND_TIMEOUT_MS,
 } from '../seller-agent.service';
 import type { SalesBotSettingsService } from '../sales-bot-settings.service';
+import type { ReplyGroundingService } from '../reply-grounding.service';
+import { UNVERIFIED_REPLY } from '../internal/grounding';
 import type { SellerCartService } from '../seller-cart.service';
 import type { SalesAgentAccessService } from '@/modules/sales-agent-access/sales-agent-access.service';
 import { emptyCart, setCartItem } from '../internal/cart';
@@ -52,6 +54,7 @@ interface Harness {
   getCart: jest.Mock;
   dataSource: DataSource;
   recordUsage: jest.Mock;
+  findUnsupported: jest.Mock;
 }
 
 const makeService = (): Harness => {
@@ -104,6 +107,9 @@ const makeService = (): Harness => {
     unmute: jest.fn().mockResolvedValue(undefined),
   };
 
+  // Por defecto la revisión contra el inventario aprueba.
+  const findUnsupported = jest.fn().mockResolvedValue([]);
+
   const service = new SalesAgentService(
     configService,
     gemini,
@@ -113,8 +119,10 @@ const makeService = (): Harness => {
     cart,
     access,
     guard as unknown as ConversationGuardService,
+    { findUnsupported } as unknown as ReplyGroundingService,
   );
   return {
+    findUnsupported,
     service,
     guard,
     streamRound,
@@ -1065,5 +1073,54 @@ describe('SalesAgentService · horario de atención', () => {
     expect(tools).toContain('close_order');
     expect(toolContext.ordersClosed).toBeUndefined();
     expect(toolContext.offTopicLimit).toBe(3);
+  });
+});
+
+describe('SalesAgentService · no envía productos inventados', () => {
+  const invented = 'Tenemos Harina P.A.N. y café San Domingo, ¿te llevas alguno?';
+  const honest = 'De lo venezolano tengo casabe a $ 12.000, ¿te sumo uno?';
+
+  it('retiene la respuesta, pide rehacerla y envía solo la corregida', async () => {
+    const { service, streamRound, findUnsupported } = makeService();
+    streamRound
+      .mockResolvedValueOnce(round({ text: invented }))
+      .mockResolvedValueOnce(round({ text: honest }));
+    findUnsupported.mockResolvedValueOnce(['Harina P.A.N.']).mockResolvedValueOnce([]);
+
+    const result = await service.handleMessage(CONTEXT, turns);
+
+    expect(result.reply).toBe(honest);
+    const [body] = streamRound.mock.calls[1];
+    const last = body.contents[body.contents.length - 1].parts[0].text as string;
+    expect(last).toContain('Harina P.A.N.');
+  });
+
+  it.each([
+    ['sigue inventando', ['café San Domingo']],
+    ['no se puede comprobar', null],
+  ])('si al corregir %s, sale una respuesta que no afirma nada', async (_label, verdict) => {
+    const { service, streamRound, findUnsupported } = makeService();
+    streamRound.mockResolvedValue(round({ text: invented }));
+    findUnsupported.mockResolvedValue(verdict);
+
+    const result = await service.handleMessage(CONTEXT, turns);
+
+    expect(result.reply).toBe(UNVERIFIED_REPLY);
+    expect(streamRound).toHaveBeenCalledTimes(2);
+  });
+
+  it('si la IA cae a mitad, lo que alcanzó a decir también se revisa', async () => {
+    const { service, streamRound, execute, findUnsupported } = makeService();
+    streamRound
+      .mockResolvedValueOnce(
+        round({ text: invented, functionCalls: [{ name: 'search_products', args: {} }] }),
+      )
+      .mockResolvedValue(round({ error: 'caída' }));
+    execute.mockResolvedValue({ response: {} });
+    findUnsupported.mockResolvedValue(['Harina P.A.N.']);
+
+    const result = await service.handleMessage(CONTEXT, turns);
+
+    expect(result.reply).toBe(UNVERIFIED_REPLY);
   });
 });

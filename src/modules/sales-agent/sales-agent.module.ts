@@ -40,6 +40,7 @@ import { SalesAgentOrdersService } from './sales-agent-orders.service';
 import { AgentOrderSaleWatcher } from './agent-order-sale.watcher';
 import { SellerCartService } from './seller-cart.service';
 import { ConversationGuardService } from './conversation-guard.service';
+import { ReplyGroundingService } from './reply-grounding.service';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
 import { SalesBotTakeoverService } from './sales-bot-takeover.service';
 import { SellerSessionStore } from './internal/session-store';
@@ -108,6 +109,7 @@ import { SalesAgentService } from './seller-agent.service';
     SellerSessionStore,
     SellerCartService,
     ConversationGuardService,
+    ReplyGroundingService,
     SalesAgentOrdersService,
     // Cobrar/editar/anular en el POS mueve el pedido en el tablero (tiempo real).
     AgentOrderSaleWatcher,

@@ -35,6 +35,8 @@ import { accessibleProductsPredicate } from '@/modules/products/internal/accessi
 import type { ClosedOrder, ProductPhoto, SellerReply } from './internal/types';
 import { DEFAULT_SALES_BOT_DELIVERY_MODES } from './entities/sales-bot-settings.entity';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
+import { ReplyGroundingService } from './reply-grounding.service';
+import { correctionMessage, UNVERIFIED_REPLY } from './internal/grounding';
 import { ConversationGuardService } from './conversation-guard.service';
 import type { SessionKey } from './internal/session-store';
 import { buildOffTopicClassifierPrompt, parseOffTopicVerdict } from './internal/off-topic';
@@ -159,6 +161,7 @@ export class SalesAgentService {
     private readonly cart: SellerCartService,
     private readonly access: SalesAgentAccessService,
     private readonly guard: ConversationGuardService,
+    private readonly grounding: ReplyGroundingService,
   ) {}
 
   private get config(): SalesBotConfig {
@@ -472,6 +475,22 @@ export class SalesAgentService {
     // Modelo que respondió (la cuenta propia del negocio, si la conectó).
     let usedModel = model;
 
+    // Nada sale sin comprobarse contra el inventario. Con un pedido recién
+    // cerrado o cambiado, el texto habla del carrito real y no se toca.
+    const unsupportedIn = (reply: string): Promise<string[] | null> =>
+      orders.length > 0 || notices.length > 0
+        ? Promise.resolve([])
+        : this.grounding.findUnsupported({
+            companyId: context.companyId,
+            reply,
+            categories: business.categories,
+            stockPolicy: settings.stock_policy,
+            signal,
+          });
+    const verified = async (reply: string): Promise<string> =>
+      (await unsupportedIn(reply))?.length === 0 ? reply : UNVERIFIED_REPLY;
+    let corrected = false;
+
     try {
       for (let round = 0; round <= config.maxToolRounds; round += 1) {
         const isLastRound = round === config.maxToolRounds;
@@ -500,7 +519,10 @@ export class SalesAgentService {
         if (result.error) {
           watch.timedOut = result.error === SELLER_TIMEOUT_ERROR;
           const partial = joinTexts(roundTexts);
-          return withImages({ reply: partial || FALLBACK_REPLY, orders, notices }, images);
+          return withImages(
+            { reply: partial ? await verified(partial) : FALLBACK_REPLY, orders, notices },
+            images,
+          );
         }
 
         if (result.text.trim().length > 0) {
@@ -510,10 +532,32 @@ export class SalesAgentService {
         // Sin llamadas a herramientas → el vendedor ya respondió.
         if (result.functionCalls.length === 0) {
           const reply = joinTexts(roundTexts);
-          return withImages(
-            { reply: reply || '¿Te puedo ayudar con algo más? 😊', orders, notices },
-            images,
+          if (!reply) {
+            return withImages(
+              { reply: '¿Te puedo ayudar con algo más? 😊', orders, notices },
+              images,
+            );
+          }
+          const unsupported = await unsupportedIn(reply);
+          throwIfAborted(signal);
+          if (unsupported?.length === 0) {
+            return withImages({ reply, orders, notices }, images);
+          }
+          this.logger.warn(
+            { companyId: context.companyId, unsupported, corrected },
+            'Respuesta retenida: no coincide con el inventario',
           );
+          // Una sola oportunidad de rehacerla (con las herramientas a mano).
+          if (corrected || isLastRound) {
+            return { reply: UNVERIFIED_REPLY, orders, notices };
+          }
+          corrected = true;
+          roundTexts.length = 0;
+          body.contents.push(
+            { role: 'model', parts: result.parts.length > 0 ? result.parts : [{ text: reply }] },
+            { role: 'user', parts: [{ text: correctionMessage(unsupported) }] },
+          );
+          continue;
         }
 
         // Ronda de herramientas: se reenvían las partes del modelo tal cual
@@ -560,7 +604,7 @@ export class SalesAgentService {
         {
           // Sin promesas de "ya te confirmo": el agente solo habla cuando el
           // cliente escribe, así que se le pide a él que confirme.
-          reply: reply || ROUNDS_EXHAUSTED_REPLY,
+          reply: reply ? await verified(reply) : ROUNDS_EXHAUSTED_REPLY,
           orders,
           notices,
         },
