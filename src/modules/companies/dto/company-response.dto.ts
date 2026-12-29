@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
+import type { BusinessHours } from '../entities/business-hours.type';
 import { Company } from '../entities/company.entity';
 
 /**
@@ -38,6 +39,9 @@ export class CompanyResponseDto {
 
   @ApiProperty({ example: 30 })
   break_even_period_days!: number;
+
+  @ApiPropertyOptional({ nullable: true, description: 'null = atiende 24/7.' })
+  business_hours!: BusinessHours | null;
 
   @ApiPropertyOptional({ example: 'esenciaygrano', nullable: true })
   catalog_slug!: string | null;
@@ -95,6 +99,7 @@ export function toCompanyResponseDto(
     phone_number: company.phone_number,
     break_even_amount: Number(company.break_even_amount),
     break_even_period_days: company.break_even_period_days,
+    business_hours: company.business_hours ?? null,
     catalog_slug: company.catalog_slug ?? null,
     catalog_enabled: company.catalog_enabled ?? false,
     catalog_group_by_category: company.catalog_group_by_category ?? false,

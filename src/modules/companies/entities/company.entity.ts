@@ -13,6 +13,8 @@ import { NumericTransformer } from '@/common/utils/numeric-transformer';
 
 import { User } from '@/modules/users/entities/user.entity';
 
+import type { BusinessHours } from './business-hours.type';
+
 /**
  * Origen de creación de la company.
  *
@@ -82,6 +84,10 @@ export class Company {
 
   @Column({ type: 'integer', default: 30 })
   break_even_period_days!: number;
+
+  /** Horario de atención. `null` = 24/7. Migración 1747015600000. */
+  @Column({ type: 'jsonb', nullable: true })
+  business_hours!: BusinessHours | null;
 
   /**
    * Origen de la cuenta: `'web'` (registro normal) | `'offline_migration'`

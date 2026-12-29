@@ -616,3 +616,30 @@ describe('Productos agotados en el prompt', () => {
     );
   });
 });
+
+describe('cobertura de envíos', () => {
+  const block = (pickupAvailable: boolean, deliveryAvailable: boolean): string =>
+    buildBusinessInfoBlock({
+      businessName: 'X',
+      address: 'Plaza de la 21, Ibagué',
+      delivery: { pickupAvailable, deliveryAvailable, pickupAddress: 'Plaza de la 21' },
+    });
+
+  it('con domicilio: no asume que el cliente está en la ciudad ni promete el envío', () => {
+    for (const text of [block(true, true), block(false, true)]) {
+      expect(text).toMatch(/Cobertura de envíos/);
+      expect(text).toMatch(/a una hora de/);
+      expect(text).toMatch(/NO prometas ni niegues el envío/);
+      expect(text).toMatch(/lo confirma el negocio/);
+    }
+  });
+
+  it('ofrece recoger solo si el negocio tiene recogida', () => {
+    expect(block(true, true)).toMatch(/recogerlo en el negocio/);
+    expect(block(false, true)).not.toMatch(/recogerlo en el negocio/);
+  });
+
+  it('sin domicilio no habla de cobertura', () => {
+    expect(block(true, false)).not.toMatch(/Cobertura de envíos/);
+  });
+});

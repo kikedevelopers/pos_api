@@ -184,7 +184,8 @@ describe('SellerToolRunner · search_products', () => {
     await runner.execute({ name: 'search_products', args: { query: 'x' } }, context);
     await runner.execute({ name: 'search_products', args: { query: 'x', limit: 99 } }, context);
     const params0 = query.mock.calls[0][1] as unknown[];
-    const params1 = query.mock.calls[1][1] as unknown[];
+    // calls[1] es la consulta de parecidos de la primera búsqueda (sin resultados).
+    const params1 = query.mock.calls[2][1] as unknown[];
     expect(params0[params0.length - 3]).toBe(8);
     expect(params1[params1.length - 3]).toBe(15);
   });

@@ -64,6 +64,32 @@ export class UpdateCompanyAction {
         updatePayload.break_even_period_days = dto.break_even_period_days;
       }
 
+      if (dto.business_hours !== undefined) {
+        const hours = dto.business_hours;
+        // Objetos planos y en orden de semana, lleguen como lleguen.
+        const holidays = hours?.holidays;
+        updatePayload.business_hours = hours && {
+          is_enabled: hours.is_enabled,
+          ...(holidays
+            ? {
+                holidays: {
+                  is_open: holidays.is_open,
+                  open_time: holidays.open_time,
+                  close_time: holidays.close_time,
+                },
+              }
+            : {}),
+          days: [...hours.days]
+            .sort((a, b) => a.day - b.day)
+            .map(({ day, is_open, open_time, close_time }) => ({
+              day,
+              is_open,
+              open_time,
+              close_time,
+            })),
+        };
+      }
+
       if (Object.keys(updatePayload).length > 0) {
         await manager.update(Company, { id: String(companyId) }, updatePayload);
       }

@@ -21,6 +21,12 @@ import { isBsuid } from './channels/whatsapp/whatsapp-recipient';
 import { MARKED_OUT_SQL } from './internal/availability';
 import { SELLER_TOOLS } from './internal/seller-tools';
 import {
+  buildHoursState,
+  CLOSED_OFF_TOPIC_LIMIT,
+  ORDER_TOOLS,
+} from './internal/business-hours-prompt';
+import type { BusinessHours } from '@/modules/companies/entities/business-hours.type';
+import {
   SELLABLE_SQL,
   SellerToolRunner,
   type SellerToolContext,
@@ -29,6 +35,8 @@ import { accessibleProductsPredicate } from '@/modules/products/internal/accessi
 import type { ClosedOrder, ProductPhoto, SellerReply } from './internal/types';
 import { DEFAULT_SALES_BOT_DELIVERY_MODES } from './entities/sales-bot-settings.entity';
 import { SalesBotSettingsService } from './sales-bot-settings.service';
+import { ReplyGroundingService } from './reply-grounding.service';
+import { correctionMessage, UNVERIFIED_REPLY } from './internal/grounding';
 import { ConversationGuardService } from './conversation-guard.service';
 import type { SessionKey } from './internal/session-store';
 import { buildOffTopicClassifierPrompt, parseOffTopicVerdict } from './internal/off-topic';
@@ -153,6 +161,7 @@ export class SalesAgentService {
     private readonly cart: SellerCartService,
     private readonly access: SalesAgentAccessService,
     private readonly guard: ConversationGuardService,
+    private readonly grounding: ReplyGroundingService,
   ) {}
 
   private get config(): SalesBotConfig {
@@ -379,6 +388,7 @@ export class SalesAgentService {
     const pickupAddress = settings.pickup_address?.trim() || business.address;
     const cart = context.conversation ? await this.cart.get(context.conversation) : null;
     const model = this.gemini.resolveModel(config.model);
+    const hours = buildHoursState(await this.businessHours(context.companyId));
 
     const systemPrompt = buildSellerSystemPrompt({
       businessName: business.name,
@@ -404,7 +414,12 @@ export class SalesAgentService {
       catalogCategories: business.categories,
       // Sin caché y en cada respuesta: lo que se marca agotado rige al instante.
       unavailableProducts: await this.unavailableProducts(context.companyId),
-      cartBlock: context.conversation ? describeCartForPrompt(cart, deliveryOptions) : undefined,
+      // Cerrado no se muestra el carrito: sus instrucciones empujan a cerrar.
+      cartBlock:
+        context.conversation && !hours.closed
+          ? describeCartForPrompt(cart, deliveryOptions)
+          : undefined,
+      hoursBlock: hours.block,
     });
     // Las herramientas también obedecen la política de stock (ocultan el stock
     // al modelo cuando el negocio pide ofrecer siempre).
@@ -416,7 +431,9 @@ export class SalesAgentService {
     const toolContext: SellerToolContext = {
       ...context,
       stockPolicy: settings.stock_policy,
-      offTopicLimit: settings.off_topic_limit,
+      // Cerrado el filtro es estricto, aunque de día esté más suelto o apagado.
+      offTopicLimit: hours.closed ? CLOSED_OFF_TOPIC_LIMIT : settings.off_topic_limit,
+      ...(hours.closed ? { ordersClosed: true } : {}),
       ...deliveryOptions,
       ...(sentToday
         ? {
@@ -433,7 +450,7 @@ export class SalesAgentService {
       systemPrompt,
       temperature: config.temperature,
       maxOutputTokens: config.maxOutputTokens,
-      tools: [...SELLER_TOOLS],
+      tools: SELLER_TOOLS.filter((tool) => !(hours.closed && ORDER_TOOLS.has(tool.name))),
     });
 
     // Vendedor = razonamiento BAJO para responder más rápido sin perder criterio.
@@ -457,6 +474,22 @@ export class SalesAgentService {
     let rounds = 0;
     // Modelo que respondió (la cuenta propia del negocio, si la conectó).
     let usedModel = model;
+
+    // Nada sale sin comprobarse contra el inventario. Con un pedido recién
+    // cerrado o cambiado, el texto habla del carrito real y no se toca.
+    const unsupportedIn = (reply: string): Promise<string[] | null> =>
+      orders.length > 0 || notices.length > 0
+        ? Promise.resolve([])
+        : this.grounding.findUnsupported({
+            companyId: context.companyId,
+            reply,
+            categories: business.categories,
+            stockPolicy: settings.stock_policy,
+            signal,
+          });
+    const verified = async (reply: string): Promise<string> =>
+      (await unsupportedIn(reply))?.length === 0 ? reply : UNVERIFIED_REPLY;
+    let corrected = false;
 
     try {
       for (let round = 0; round <= config.maxToolRounds; round += 1) {
@@ -486,7 +519,10 @@ export class SalesAgentService {
         if (result.error) {
           watch.timedOut = result.error === SELLER_TIMEOUT_ERROR;
           const partial = joinTexts(roundTexts);
-          return withImages({ reply: partial || FALLBACK_REPLY, orders, notices }, images);
+          return withImages(
+            { reply: partial ? await verified(partial) : FALLBACK_REPLY, orders, notices },
+            images,
+          );
         }
 
         if (result.text.trim().length > 0) {
@@ -496,10 +532,32 @@ export class SalesAgentService {
         // Sin llamadas a herramientas → el vendedor ya respondió.
         if (result.functionCalls.length === 0) {
           const reply = joinTexts(roundTexts);
-          return withImages(
-            { reply: reply || '¿Te puedo ayudar con algo más? 😊', orders, notices },
-            images,
+          if (!reply) {
+            return withImages(
+              { reply: '¿Te puedo ayudar con algo más? 😊', orders, notices },
+              images,
+            );
+          }
+          const unsupported = await unsupportedIn(reply);
+          throwIfAborted(signal);
+          if (unsupported?.length === 0) {
+            return withImages({ reply, orders, notices }, images);
+          }
+          this.logger.warn(
+            { companyId: context.companyId, unsupported, corrected },
+            'Respuesta retenida: no coincide con el inventario',
           );
+          // Una sola oportunidad de rehacerla (con las herramientas a mano).
+          if (corrected || isLastRound) {
+            return { reply: UNVERIFIED_REPLY, orders, notices };
+          }
+          corrected = true;
+          roundTexts.length = 0;
+          body.contents.push(
+            { role: 'model', parts: result.parts.length > 0 ? result.parts : [{ text: reply }] },
+            { role: 'user', parts: [{ text: correctionMessage(unsupported) }] },
+          );
+          continue;
         }
 
         // Ronda de herramientas: se reenvían las partes del modelo tal cual
@@ -546,7 +604,7 @@ export class SalesAgentService {
         {
           // Sin promesas de "ya te confirmo": el agente solo habla cuando el
           // cliente escribe, así que se le pide a él que confirme.
-          reply: reply || ROUNDS_EXHAUSTED_REPLY,
+          reply: reply ? await verified(reply) : ROUNDS_EXHAUSTED_REPLY,
           orders,
           notices,
         },
@@ -654,6 +712,23 @@ export class SalesAgentService {
     };
     this.profileCache.set(companyId, { profile, at: Date.now() });
     return profile;
+  }
+
+  /**
+   * Horario de atención, sin caché: un cambio del dueño rige en el siguiente
+   * mensaje. Si falla la lectura, el agente sigue como si atendiera siempre.
+   */
+  private async businessHours(companyId: number): Promise<BusinessHours | null> {
+    try {
+      const rows = await this.dataSource.query<Array<{ business_hours?: BusinessHours | null }>>(
+        'SELECT business_hours FROM companies WHERE id = $1 LIMIT 1',
+        [companyId],
+      );
+      return rows[0]?.business_hours ?? null;
+    } catch (error) {
+      this.logger.warn({ err: error, companyId }, 'No se pudo leer el horario de atención');
+      return null;
+    }
   }
 
   /**
