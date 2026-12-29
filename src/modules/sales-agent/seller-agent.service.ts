@@ -21,6 +21,12 @@ import { isBsuid } from './channels/whatsapp/whatsapp-recipient';
 import { MARKED_OUT_SQL } from './internal/availability';
 import { SELLER_TOOLS } from './internal/seller-tools';
 import {
+  buildHoursState,
+  CLOSED_OFF_TOPIC_LIMIT,
+  ORDER_TOOLS,
+} from './internal/business-hours-prompt';
+import type { BusinessHours } from '@/modules/companies/entities/business-hours.type';
+import {
   SELLABLE_SQL,
   SellerToolRunner,
   type SellerToolContext,
@@ -379,6 +385,7 @@ export class SalesAgentService {
     const pickupAddress = settings.pickup_address?.trim() || business.address;
     const cart = context.conversation ? await this.cart.get(context.conversation) : null;
     const model = this.gemini.resolveModel(config.model);
+    const hours = buildHoursState(await this.businessHours(context.companyId));
 
     const systemPrompt = buildSellerSystemPrompt({
       businessName: business.name,
@@ -404,7 +411,12 @@ export class SalesAgentService {
       catalogCategories: business.categories,
       // Sin caché y en cada respuesta: lo que se marca agotado rige al instante.
       unavailableProducts: await this.unavailableProducts(context.companyId),
-      cartBlock: context.conversation ? describeCartForPrompt(cart, deliveryOptions) : undefined,
+      // Cerrado no se muestra el carrito: sus instrucciones empujan a cerrar.
+      cartBlock:
+        context.conversation && !hours.closed
+          ? describeCartForPrompt(cart, deliveryOptions)
+          : undefined,
+      hoursBlock: hours.block,
     });
     // Las herramientas también obedecen la política de stock (ocultan el stock
     // al modelo cuando el negocio pide ofrecer siempre).
@@ -416,7 +428,9 @@ export class SalesAgentService {
     const toolContext: SellerToolContext = {
       ...context,
       stockPolicy: settings.stock_policy,
-      offTopicLimit: settings.off_topic_limit,
+      // Cerrado el filtro es estricto, aunque de día esté más suelto o apagado.
+      offTopicLimit: hours.closed ? CLOSED_OFF_TOPIC_LIMIT : settings.off_topic_limit,
+      ...(hours.closed ? { ordersClosed: true } : {}),
       ...deliveryOptions,
       ...(sentToday
         ? {
@@ -433,7 +447,7 @@ export class SalesAgentService {
       systemPrompt,
       temperature: config.temperature,
       maxOutputTokens: config.maxOutputTokens,
-      tools: [...SELLER_TOOLS],
+      tools: SELLER_TOOLS.filter((tool) => !(hours.closed && ORDER_TOOLS.has(tool.name))),
     });
 
     // Vendedor = razonamiento BAJO para responder más rápido sin perder criterio.
@@ -654,6 +668,23 @@ export class SalesAgentService {
     };
     this.profileCache.set(companyId, { profile, at: Date.now() });
     return profile;
+  }
+
+  /**
+   * Horario de atención, sin caché: un cambio del dueño rige en el siguiente
+   * mensaje. Si falla la lectura, el agente sigue como si atendiera siempre.
+   */
+  private async businessHours(companyId: number): Promise<BusinessHours | null> {
+    try {
+      const rows = await this.dataSource.query<Array<{ business_hours?: BusinessHours | null }>>(
+        'SELECT business_hours FROM companies WHERE id = $1 LIMIT 1',
+        [companyId],
+      );
+      return rows[0]?.business_hours ?? null;
+    } catch (error) {
+      this.logger.warn({ err: error, companyId }, 'No se pudo leer el horario de atención');
+      return null;
+    }
   }
 
   /**

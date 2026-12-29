@@ -1,4 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import {
   IsEmail,
   IsInt,
@@ -9,7 +10,10 @@ import {
   Max,
   Min,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+
+import { BusinessHoursDto } from './business-hours.dto';
 
 /**
  * Payload de `PUT /companies/:companyId`. Espeja `CompanyUpdateBody` de
@@ -80,4 +84,13 @@ export class UpdateCompanyDto {
   @Min(1, { message: 'break_even_period_days debe ser un entero entre 1 y 30' })
   @Max(30, { message: 'break_even_period_days debe ser un entero entre 1 y 30' })
   break_even_period_days?: number;
+
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Horario de atención. `is_enabled: false` o null = atiende 24/7.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BusinessHoursDto)
+  business_hours?: BusinessHoursDto | null;
 }

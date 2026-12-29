@@ -43,6 +43,8 @@ export interface SellerPromptParams {
    * `offer_always` (ofrecer y vender sin mencionar el stock). Default: inform.
    */
   stockPolicy?: SellerStockPolicy;
+  /** Horario de atención; con el negocio cerrado, además qué no puede hacer. */
+  hoursBlock?: string | null;
   /** Dirección física del negocio (Mi Negocio). Vacía = no atiende en un punto. */
   businessAddress?: string | null;
   /** Teléfono del negocio (Mi Negocio), para orientar a pedir por WhatsApp. */
@@ -462,6 +464,7 @@ export const buildSellerSystemPrompt = ({
   catalogCategories,
   unavailableProducts,
   customerPhoneUnknown,
+  hoursBlock,
 }: SellerPromptParams): string => {
   const who = customerName ? `Estás atendiendo a ${customerName}.` : '';
   const name = assistantName?.trim() || SELLER_ASSISTANT_NAME;
@@ -684,5 +687,7 @@ pedido vacío ni con productos que no consultaste en el inventario.
   despacho, que lo contactará. No prometas que se hará el cambio.
 - Solo es un pedido NUEVO si pide una compra aparte, claramente distinta.
 `),
+    // Al final: cerrado, manda sobre las instrucciones de venta de arriba.
+    ...(hoursBlock ? [hoursBlock] : []),
   ].join('\n\n');
 };

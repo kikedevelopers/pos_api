@@ -15,6 +15,7 @@ import { offTopicToolMessage } from './off-topic';
 import { ConversationGuardService } from '../conversation-guard.service';
 import { DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT } from '../entities/sales-bot-settings.entity';
 import type { AgentOrderView } from '../sales-agent-orders.service';
+import { CLOSED_TOOL_MESSAGE, ORDER_TOOLS } from './business-hours-prompt';
 import { SELLABLE_SQL } from './sellable-sql';
 import { rankSimilarFamilies, type SimilarCandidate } from './similar-products';
 import type { SessionKey } from './session-store';
@@ -48,6 +49,8 @@ export interface SellerToolContext {
    * productos sin existencias. Default: `inform`.
    */
   stockPolicy?: SalesBotStockPolicy;
+  /** Negocio cerrado por horario: no se arman ni cambian pedidos. */
+  ordersClosed?: boolean;
   /** Mensajes fuera de tema antes de despedirse (0 = filtro apagado). Default: 3. */
   offTopicLimit?: number;
   /**
@@ -337,6 +340,10 @@ export class SellerToolRunner {
 
   async execute(call: GeminiFunctionCall, context: SellerToolContext): Promise<SellerToolResult> {
     const args = call.args ?? {};
+    // Cinturón además del prompt: aunque el modelo la pida, no se ejecuta.
+    if (context.ordersClosed && ORDER_TOOLS.has(call.name)) {
+      return { response: { status: 'closed', message: CLOSED_TOOL_MESSAGE } };
+    }
     switch (call.name) {
       case 'search_products':
         return {

@@ -1010,3 +1010,60 @@ describe('SalesAgentService.warmUp', () => {
     await expect(service.warmUp(7)).resolves.toBeUndefined();
   });
 });
+
+describe('SalesAgentService · horario de atención', () => {
+  const closedAlways = {
+    is_enabled: true,
+    // Ningún día abierto: cerrado sin depender del reloj.
+    days: [1, 2, 3, 4, 5, 6, 7].map((day) => ({
+      day,
+      is_open: false,
+      open_time: '08:00',
+      close_time: '18:00',
+    })),
+  };
+
+  const run = async (business_hours: unknown) => {
+    const harness = makeService();
+    (harness.dataSource.query as jest.Mock).mockImplementation(async (sql: string) =>
+      sql.includes('business_hours') ? [{ business_hours }] : [{ name: 'Granero La 21' }],
+    );
+    harness.getSettings.mockResolvedValue({
+      bot_name: '',
+      personality: 'amable_profesional',
+      stock_policy: 'inform',
+      off_topic_limit: 3,
+    });
+    harness.streamRound
+      .mockResolvedValueOnce(round({ functionCalls: [{ name: 'flag_off_topic', args: {} }] }))
+      .mockResolvedValue(round({ text: 'ok' }));
+    harness.execute.mockResolvedValue({ response: {} });
+    await harness.service.handleMessage(CONTEXT, turns);
+    const [body] = harness.streamRound.mock.calls[0];
+    const tools = (
+      body.tools as Array<{ functionDeclarations: Array<{ name: string }> }>
+    )[0].functionDeclarations.map((t) => t.name);
+    return {
+      prompt: systemText(harness.streamRound),
+      tools,
+      toolContext: harness.execute.mock.calls[0][1] as SellerToolContext,
+    };
+  };
+
+  it('cerrado: sin herramientas de pedido y con filtro estricto', async () => {
+    const { prompt, tools, toolContext } = await run(closedAlways);
+    expect(prompt).toContain('AHORA ESTAMOS CERRADOS');
+    expect(tools).toContain('search_products');
+    expect(tools).not.toContain('close_order');
+    expect(tools).not.toContain('set_cart_item');
+    expect(toolContext).toMatchObject({ ordersClosed: true, offTopicLimit: 1 });
+  });
+
+  it('sin horario: todo como antes', async () => {
+    const { prompt, tools, toolContext } = await run(null);
+    expect(prompt).not.toContain('CERRADOS');
+    expect(tools).toContain('close_order');
+    expect(toolContext.ordersClosed).toBeUndefined();
+    expect(toolContext.offTopicLimit).toBe(3);
+  });
+});
