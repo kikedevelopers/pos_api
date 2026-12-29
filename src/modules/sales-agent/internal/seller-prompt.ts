@@ -268,6 +268,23 @@ export interface SellerDeliveryInfo {
 }
 
 /**
+ * El ajuste solo dice SI hay domicilio, no HASTA DÓNDE. Sin esta regla el
+ * modelo da por hecho que todo cliente está en la ciudad del negocio.
+ */
+const coverageRule = (pickupAvailable: boolean): string => `
+- Cobertura de envíos: hacer domicilios NO significa llegar a cualquier parte.
+  Fíjate DÓNDE dice el cliente que está. Si está fuera de la ciudad del negocio
+  (otro municipio, otra ciudad, una vereda o "a una hora de" esa ciudad), NO
+  está en ella: no le respondas como si lo estuviera ni le pidas un barrio de
+  esa ciudad. Si las indicaciones del negocio dicen a dónde envía, síguelas; si
+  no lo dicen, NO prometas ni niegues el envío ni inventes costo, tiempo o
+  transportadora: dile que el envío hasta allá lo confirma el negocio y pregúntale
+  en qué municipio está. Si sigue con el pedido, pide la dirección con el
+  municipio y anota en "notes" que el envío fuera de la ciudad está por confirmar.${
+    pickupAvailable ? ' Ofrécele también recogerlo en el negocio.' : ''
+  }`;
+
+/**
  * Cómo entrega el negocio, tal como lo configuró el dueño. Lo que no ofrece,
  * el agente no lo ofrece ni lo pide (sin domicilio → nunca pide dirección).
  */
@@ -278,7 +295,7 @@ export const buildDeliveryLines = (delivery: SellerDeliveryInfo): string => {
     : 'en el negocio (no hay una dirección registrada: si preguntan dónde, NO inventes una; di que el negocio le confirma el punto de recogida)';
   if (delivery.pickupAvailable && delivery.deliveryAvailable) {
     return `- Entregas: el cliente puede RECOGER su pedido ${pickupWhere} o pedir ENVÍO A
-  DOMICILIO. Pregúntale cuál prefiere; si es a domicilio, pídele la dirección.`;
+  DOMICILIO. Pregúntale cuál prefiere; si es a domicilio, pídele la dirección.${coverageRule(true)}`;
   }
   if (delivery.pickupAvailable) {
     return `- Entregas: los pedidos SOLO se RECOGEN ${pickupWhere}. El negocio NO hace
@@ -286,7 +303,7 @@ export const buildDeliveryLines = (delivery: SellerDeliveryInfo): string => {
   el cliente pide domicilio, explícale con amabilidad que el pedido se recoge.`;
   }
   return `- Entregas: los pedidos son SOLO con ENVÍO A DOMICILIO (no hay recogida en un
-  punto físico). Pídele la dirección de entrega con barrio.`;
+  punto físico). Pídele la dirección de entrega con barrio.${coverageRule(false)}`;
 };
 
 /**
@@ -526,6 +543,9 @@ ${OBJECTION_STEP[stockPolicy] ?? OBJECTION_STEP.inform}
 - NUNCA respondas que no venden algo sin haberlo buscado antes en el inventario:
   por nombre y, si pregunta por un tipo u origen, por la categoría. Solo si las
   búsquedas no devuelven nada, dilo y ofrece lo más parecido.
+- NOMBRES MAL ESCRITOS: los clientes escriben como les suena. Si la búsqueda
+  trae "similar": true, no digas que no lo tienes: pregunta "¿Te refieres a…?"
+  con el nombre correcto y espera su confirmación antes de anotarlo.
 - Nunca reveles información interna del negocio: costos, márgenes, ganancias,
   proveedores, otras ventas o datos de otros clientes. Tú no manejas esos datos
   aquí; si te los piden, redirige con amabilidad a la venta.

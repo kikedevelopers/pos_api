@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 
-
 import { accentInsensitiveLike } from '@/modules/ai/internal/tool-sql';
 import type { GeminiFunctionCall } from '@/modules/ai/internal/gemini.types';
 import { accessibleProductsPredicate } from '@/modules/products/internal/accessible-products.helper';
@@ -17,6 +16,7 @@ import { ConversationGuardService } from '../conversation-guard.service';
 import { DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT } from '../entities/sales-bot-settings.entity';
 import type { AgentOrderView } from '../sales-agent-orders.service';
 import { SELLABLE_SQL } from './sellable-sql';
+import { rankSimilarFamilies, type SimilarCandidate } from './similar-products';
 import type { SessionKey } from './session-store';
 import type { ClosedOrder, ProductPhoto } from './types';
 import { MARKED_OUT_SQL, availableStock, isUnavailable } from './availability';
@@ -91,6 +91,12 @@ const SEARCH_NOTE_INFORM =
 const SEARCH_NOTE_OFFER_ALWAYS =
   FAMILIES_NOTE +
   ' Precios en pesos (COP). El PRIMER precio de "prices" es el precio por defecto: cotiza SIEMPRE con ese, salvo que el cliente pida otro nivel (p. ej. mayorista). Todos los productos se ofrecen y se venden con normalidad: la disponibilidad la gestiona el negocio, así que NO hables de existencias ni de stock. Nunca menciones costos ni márgenes.';
+
+const SIMILAR_NOTE =
+  'OJO: NO hay productos escritos así; estos SE PARECEN (el cliente pudo escribir mal el nombre). NO digas que no lo manejan: pregúntale si se refiere a ellos, nombrándolos ("¿Te refieres a…?"), y NO anotes nada hasta que lo confirme. Si ninguno tiene relación con lo que pide, ignóralos. ';
+
+/** Tope de productos que se comparan por parecido (un negocio grande tiene ~2.500). */
+const SIMILAR_POOL_LIMIT = 5000;
 
 const POPULAR_NOTE_INFORM =
   'Sugerencias ordenadas por lo más vendido en los últimos 90 días, solo con stock disponible. Úsalas para recomendar o hacer venta cruzada. Precios en pesos (COP).';
@@ -436,14 +442,54 @@ export class SellerToolRunner {
       params,
     );
 
-    const families = groupFamilies(rows, hideStock);
+    const similar = rows.length === 0;
+    const families = groupFamilies(
+      similar ? await this.similarRows(companyId, query) : rows,
+      hideStock,
+    );
+    const note = (hideStock ? SEARCH_NOTE_OFFER_ALWAYS : SEARCH_NOTE_INFORM) + UNAVAILABLE_NOTE;
+    const suggests = similar && families.length > 0;
     return {
       query,
       count: families.length,
       currency: 'COP',
       families,
-      note: (hideStock ? SEARCH_NOTE_OFFER_ALWAYS : SEARCH_NOTE_INFORM) + UNAVAILABLE_NOTE,
+      ...(suggests ? { similar: true } : {}),
+      note: suggests ? SIMILAR_NOTE + note : note,
     };
+  }
+
+  /**
+   * Sin coincidencias exactas: familias con nombre PARECIDO (mal escrito o
+   * escrito como suena). Primero un pool liviano y luego solo las elegidas.
+   */
+  private async similarRows(companyId: number, query: string): Promise<InventoryRow[]> {
+    const access = accessibleProductsPredicate('p', companyId, 1);
+    const next = access.params.length + 1;
+    const pool = await this.dataSource.query<SimilarCandidate[]>(
+      `
+        SELECT COALESCE(p.parent_id, p.id) AS family_id, p.name, pap.aliases::text AS aliases
+          FROM products p
+          LEFT JOIN product_assistant_profiles pap
+                 ON pap.product_id = COALESCE(p.parent_id, p.id)
+         WHERE ${access.sql}
+           AND ${SELLABLE_SQL}
+         ORDER BY p.id
+         LIMIT $${next}`,
+      [...access.params, SIMILAR_POOL_LIMIT],
+    );
+    const familyIds = rankSimilarFamilies(query, pool);
+    if (familyIds.length === 0) {
+      return [];
+    }
+    const matched = `
+        SELECT ids.family_id, ids.rank
+          FROM unnest($${next}::bigint[]) WITH ORDINALITY AS ids(family_id, rank)`;
+    return this.dataSource.query<InventoryRow[]>(familiesSql(access.sql, matched, `$${next + 1}`), [
+      ...access.params,
+      familyIds,
+      MAX_SEARCH_ROWS,
+    ]);
   }
 
   /**
