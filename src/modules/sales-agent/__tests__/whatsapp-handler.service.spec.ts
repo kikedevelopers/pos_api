@@ -1,3 +1,4 @@
+import type { PendingChatsService } from '../pending-chats.service';
 import type { FollowUpService } from '../follow-up.service';
 import type { WhatsappWindowService } from '../channels/whatsapp/whatsapp-window.service';
 import type { WhatsappOutboundService } from '../channels/whatsapp/whatsapp-outbound.service';
@@ -69,6 +70,7 @@ interface Harness {
   lastInboundAt: jest.Mock;
   notifyOwner: jest.Mock;
   downloadMedia: jest.SpyInstance;
+  flagError: jest.Mock;
   /** Procesa y espera a que la respuesta agrupada (si la hay) salga. */
   run: (messages: WhatsappIncomingMessage[]) => Promise<void>;
 }
@@ -151,6 +153,7 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
     .spyOn(WhatsappClient.prototype, 'downloadMedia')
     .mockResolvedValue(Buffer.from('audio'));
 
+  const flagError = jest.fn().mockResolvedValue(undefined);
   const handler = new WhatsappHandlerService(
     configService,
     agent,
@@ -164,6 +167,7 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
     followUps,
     windows,
     outbound,
+    { flagError } as unknown as PendingChatsService,
   );
   const run = async (messages: WhatsappIncomingMessage[]) => {
     await handler.process(messages);
@@ -194,6 +198,7 @@ const makeHandler = (tenantRow: SalesBotConfigEntity | null): Harness => {
     lastInboundAt,
     notifyOwner,
     downloadMedia,
+    flagError,
   };
 };
 
@@ -303,6 +308,7 @@ describe('WhatsappHandlerService.process', () => {
       {} as unknown as FollowUpService,
       {} as unknown as WhatsappWindowService,
       {} as unknown as WhatsappOutboundService,
+      {} as unknown as PendingChatsService,
     );
     await handler.process([message()]);
 
@@ -743,5 +749,29 @@ describe('WhatsappHandlerService · aviso al dueño', () => {
     expect(h.sendText).toHaveBeenCalledWith(
       expect.objectContaining({ to: '573009990000', text: 'Cancelaron' }),
     );
+  });
+});
+
+describe('WhatsappHandlerService · Agente → Pendientes', () => {
+  const key = { companyId: 7, channel: 'whatsapp', chatId: '573001112233' };
+
+  it('si WhatsApp no entrega la respuesta, queda pendiente', async () => {
+    const { run, sendText, flagError } = makeHandler(tenant());
+    sendText.mockResolvedValue(false);
+    await run([message()]);
+    expect(flagError).toHaveBeenCalledWith(key, 'send_failed');
+  });
+
+  it('si la respuesta revienta, queda pendiente', async () => {
+    const { run, handleMessage, flagError } = makeHandler(tenant());
+    handleMessage.mockRejectedValue(new Error('boom'));
+    await run([message()]);
+    expect(flagError).toHaveBeenCalledWith(key, 'exception');
+  });
+
+  it('entregada: no marca nada', async () => {
+    const { run, flagError } = makeHandler(tenant());
+    await run([message()]);
+    expect(flagError).not.toHaveBeenCalled();
   });
 });

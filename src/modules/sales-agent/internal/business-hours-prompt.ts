@@ -16,6 +16,16 @@ export const ORDER_TOOLS: ReadonlySet<string> = new Set([
 export const CLOSED_TOOL_MESSAGE =
   'El negocio está CERRADO: no se tomó, cambió ni cerró ningún pedido. Díselo al cliente con amabilidad y dile cuándo puede hacerlo.';
 
+/** Herramienta que solo existe cerrado y con el seguimiento encendido. */
+export const ORDER_INTEREST_TOOL = 'register_order_interest';
+
+export const ORDER_INTEREST_MESSAGE =
+  'Anotado: le escribiremos cuando abramos. Díselo en una frase, sin prometer hora exacta ni apartar nada.';
+
+export const FOLLOW_UP_PROMPT_BLOCK = `
+- Si el cliente quiere pedir (o traía un pedido a medias), llama
+  ${ORDER_INTEREST_TOOL} una vez y dile que le escribiremos cuando abramos.`;
+
 export interface SellerHoursState {
   /** `true` = no se toman pedidos ahora. */
   closed: boolean;

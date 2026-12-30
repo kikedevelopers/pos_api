@@ -10,6 +10,7 @@ import { SalesAgentAccessService } from '@/modules/sales-agent-access/sales-agen
 import { SellerSessionStore } from '../../internal/session-store';
 import { TelegramBotWorker } from './telegram-bot.worker';
 import { AgentChatLogService } from '../../agent-chat-log.service';
+import { PendingChatsService } from '../../pending-chats.service';
 import { ProductPhotoReader } from '../../product-photo-reader.service';
 import { ChatReplyCoalescer } from '../../internal/chat-reply-coalescer';
 
@@ -43,6 +44,7 @@ export class TelegramBotManager implements OnModuleInit, OnModuleDestroy {
     private readonly chatLog: AgentChatLogService,
     private readonly coalescer: ChatReplyCoalescer,
     private readonly photos: ProductPhotoReader,
+    private readonly pending: PendingChatsService,
   ) {}
 
   private get envConfig(): SalesBotConfig {
@@ -156,6 +158,7 @@ export class TelegramBotManager implements OnModuleInit, OnModuleDestroy {
       chatLog: this.chatLog,
       coalescer: this.coalescer,
       photos: this.photos,
+      pending: this.pending,
     });
     this.workers.set(args.companyId, worker);
     worker.start();

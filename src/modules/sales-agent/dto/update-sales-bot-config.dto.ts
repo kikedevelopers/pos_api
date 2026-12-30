@@ -64,7 +64,8 @@ export class UpdateSalesBotSettingsDto {
 
   @ApiPropertyOptional({
     example: 'Saluda con "¡Hola, vecino!" y pregunta qué receta va a preparar.',
-    description: 'Cómo quiere el dueño que salude. Sin límite de longitud. Vacío = el tono del preset.',
+    description:
+      'Cómo quiere el dueño que salude. Sin límite de longitud. Vacío = el tono del preset.',
   })
   @IsOptional()
   @IsString()
@@ -143,6 +144,13 @@ export class UpdateSalesBotSettingsDto {
   @Min(0)
   @Max(MAX_SALES_BOT_OFF_TOPIC_LIMIT)
   off_topic_limit?: number;
+
+  @ApiPropertyOptional({
+    description: 'Saludar, una hora después de abrir, a quien quiso pedir fuera de horario.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  after_hours_follow_up_enabled?: boolean;
 }
 
 /** Payload de `PUT /sales-bot/config` — configura el bot de Telegram del negocio. */

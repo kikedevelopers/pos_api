@@ -1,3 +1,4 @@
+import type { PendingChatsService } from '../pending-chats.service';
 import type { ProductPhotoReader } from '../product-photo-reader.service';
 import {
   conversationIdOf,
@@ -96,6 +97,7 @@ const makeWorker = (ownerChatId: string | null = '111') => {
   // Sin espera en los tests: la ráfaga se responde en el siguiente tick.
   const coalescer = new ChatReplyCoalescer({ graceMs: 0, maxWaitMs: 0 });
 
+  const flagError = jest.fn().mockResolvedValue(undefined);
   const worker = new TelegramBotWorker({
     companyId: COMPANY_ID,
     token: 'token',
@@ -109,6 +111,7 @@ const makeWorker = (ownerChatId: string | null = '111') => {
     coalescer,
     photos,
     client,
+    pending: { flagError } as unknown as PendingChatsService,
   });
 
   /** Procesa un update y espera a que la respuesta (si la hay) salga. */
@@ -142,6 +145,7 @@ const makeWorker = (ownerChatId: string | null = '111') => {
     isPaused,
     pause,
     record,
+    flagError,
   };
 };
 
@@ -743,5 +747,24 @@ describe('TelegramBotWorker — fotos de productos', () => {
     await h.run(clientMessage({ text: 'jamaica?' }));
     expect(h.sendPhoto).not.toHaveBeenCalled();
     expect(h.sendMessage).toHaveBeenCalledWith('900', 'Sí, a $8.000', undefined);
+  });
+});
+
+describe('TelegramBotWorker · Agente → Pendientes', () => {
+  it('si Telegram no entrega la respuesta, queda pendiente', async () => {
+    const { run, sendMessage, flagError } = makeWorker();
+    sendMessage.mockResolvedValue(false);
+    await run(clientMessage());
+    expect(flagError).toHaveBeenCalledWith(
+      { companyId: 7, channel: 'telegram', chatId: '900' },
+      'send_failed',
+    );
+  });
+
+  it('si la respuesta revienta, queda pendiente', async () => {
+    const { run, handleMessage, flagError } = makeWorker();
+    handleMessage.mockRejectedValue(new Error('boom'));
+    await run(clientMessage());
+    expect(flagError).toHaveBeenCalledWith(expect.anything(), 'exception');
   });
 });

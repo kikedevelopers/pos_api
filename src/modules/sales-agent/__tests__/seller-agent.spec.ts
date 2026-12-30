@@ -1,3 +1,4 @@
+import type { PendingChatsService } from '../pending-chats.service';
 import type { ConversationGuardService } from '../conversation-guard.service';
 import type { ConfigService } from '@nestjs/config';
 import type { DataSource } from 'typeorm';
@@ -55,6 +56,7 @@ interface Harness {
   dataSource: DataSource;
   recordUsage: jest.Mock;
   findUnsupported: jest.Mock;
+  pending: { flagError: jest.Mock; markAnswered: jest.Mock; scheduleFollowUp: jest.Mock };
 }
 
 const makeService = (): Harness => {
@@ -110,6 +112,12 @@ const makeService = (): Harness => {
   // Por defecto la revisión contra el inventario aprueba.
   const findUnsupported = jest.fn().mockResolvedValue([]);
 
+  const pending = {
+    flagError: jest.fn().mockResolvedValue(undefined),
+    markAnswered: jest.fn().mockResolvedValue(undefined),
+    scheduleFollowUp: jest.fn().mockResolvedValue(undefined),
+  };
+
   const service = new SalesAgentService(
     configService,
     gemini,
@@ -120,8 +128,10 @@ const makeService = (): Harness => {
     access,
     guard as unknown as ConversationGuardService,
     { findUnsupported } as unknown as ReplyGroundingService,
+    pending as unknown as PendingChatsService,
   );
   return {
+    pending,
     findUnsupported,
     service,
     guard,
@@ -1122,5 +1132,131 @@ describe('SalesAgentService · no envía productos inventados', () => {
     const result = await service.handleMessage(CONTEXT, turns);
 
     expect(result.reply).toBe(UNVERIFIED_REPLY);
+  });
+});
+
+describe('SalesAgentService · pendientes', () => {
+  const conversation = { companyId: 7, channel: 'whatsapp', chatId: '573001112233' };
+  const context: SellerToolContext = { ...CONTEXT, channel: 'whatsapp', conversation };
+  const closed = {
+    is_enabled: true,
+    days: [1, 2, 3, 4, 5, 6, 7].map((day) => ({
+      day,
+      is_open: day === 1,
+      open_time: '00:00',
+      close_time: '00:01',
+    })),
+  };
+
+  // Viernes a mediodía en Bogotá: cerrado hasta el lunes.
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['setTimeout', 'clearTimeout'] });
+    jest.setSystemTime(new Date('2026-12-04T17:00:00Z'));
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const setup = (options: { hours?: unknown; followUp?: boolean; cart?: unknown } = {}) => {
+    const harness = makeService();
+    (harness.dataSource.query as jest.Mock).mockImplementation(async (sql: string) =>
+      sql.includes('business_hours')
+        ? [{ business_hours: options.hours ?? null }]
+        : [{ name: 'Granero La 21' }],
+    );
+    harness.getSettings.mockResolvedValue({
+      bot_name: '',
+      personality: 'amable_profesional',
+      stock_policy: 'inform',
+      after_hours_follow_up_enabled: options.followUp ?? false,
+    });
+    harness.getCart.mockResolvedValue(options.cart ?? null);
+    return harness;
+  };
+  const toolNames = (streamRound: jest.Mock): string[] =>
+    streamRound.mock.calls[0][0].tools[0].functionDeclarations.map(
+      (tool: { name: string }) => tool.name,
+    );
+  const interestCall = { name: 'register_order_interest', args: {} };
+
+  it('respuesta normal: cierra los pendientes y no programa nada', async () => {
+    const { service, streamRound, pending } = setup();
+    streamRound.mockResolvedValue(round({ text: 'Claro' }));
+    await service.handleMessage(context, turns);
+    expect(pending.markAnswered).toHaveBeenCalledWith(conversation, { businessOpen: true });
+    expect(pending.flagError).not.toHaveBeenCalled();
+    expect(pending.scheduleFollowUp).not.toHaveBeenCalled();
+  });
+
+  it('el modelo falla: queda pendiente', async () => {
+    const { service, streamRound, pending } = setup();
+    streamRound.mockResolvedValue(round({ error: 'boom' }));
+    await service.handleMessage(context, turns);
+    expect(pending.flagError).toHaveBeenCalledWith(conversation, 'model_error');
+    expect(pending.markAnswered).not.toHaveBeenCalled();
+  });
+
+  it('el modelo no dice nada: queda pendiente', async () => {
+    const { service, streamRound, pending } = setup();
+    streamRound.mockResolvedValue(round({ text: '' }));
+    await service.handleMessage(context, turns);
+    expect(pending.flagError).toHaveBeenCalledWith(conversation, 'empty_reply');
+  });
+
+  it('una excepción: queda pendiente', async () => {
+    const { service, getCart, pending } = setup();
+    getCart.mockRejectedValue(new Error('db'));
+    await service.handleMessage(context, turns);
+    expect(pending.flagError).toHaveBeenCalledWith(conversation, 'exception');
+  });
+
+  it('cerrado y encendido: ofrece la herramienta y programa el saludo una hora tras abrir', async () => {
+    const { service, streamRound, execute, pending } = setup({ hours: closed, followUp: true });
+    streamRound
+      .mockResolvedValueOnce(round({ functionCalls: [interestCall] }))
+      .mockResolvedValue(round({ text: 'Le escribimos al abrir' }));
+    await service.handleMessage(context, turns);
+    expect(toolNames(streamRound)).toContain('register_order_interest');
+    expect(systemText(streamRound)).toContain('register_order_interest');
+    expect(execute).not.toHaveBeenCalled();
+    // Lunes 00:00 Bogotá + 1 h.
+    expect(pending.scheduleFollowUp).toHaveBeenCalledWith(
+      conversation,
+      new Date('2026-12-07T06:00:00Z'),
+    );
+    expect(pending.markAnswered).toHaveBeenCalledWith(conversation, { businessOpen: false });
+  });
+
+  it('cerrado, solo pregunta: no programa', async () => {
+    const { service, streamRound, pending } = setup({ hours: closed, followUp: true });
+    streamRound.mockResolvedValue(round({ text: 'Abrimos el lunes' }));
+    await service.handleMessage(context, turns);
+    expect(pending.scheduleFollowUp).not.toHaveBeenCalled();
+  });
+
+  it('cerrado con un pedido a medias: programa', async () => {
+    const { service, streamRound, pending } = setup({
+      hours: closed,
+      followUp: true,
+      cart: { ...emptyCart(), items: [{}] },
+    });
+    streamRound.mockResolvedValue(round({ text: 'Abrimos el lunes' }));
+    await service.handleMessage(context, turns);
+    expect(pending.scheduleFollowUp).toHaveBeenCalled();
+  });
+
+  it('apagado (por defecto): ni herramienta ni programación', async () => {
+    const { service, streamRound, pending } = setup({ hours: closed });
+    streamRound.mockResolvedValue(round({ text: 'Abrimos el lunes' }));
+    await service.handleMessage(context, turns);
+    expect(toolNames(streamRound)).not.toContain('register_order_interest');
+    expect(pending.scheduleFollowUp).not.toHaveBeenCalled();
+  });
+
+  it('abierto: la herramienta no existe aunque esté encendido', async () => {
+    const { service, streamRound } = setup({ followUp: true });
+    streamRound.mockResolvedValue(round({ text: 'ok' }));
+    await service.handleMessage(context, turns);
+    expect(toolNames(streamRound)).not.toContain('register_order_interest');
   });
 });

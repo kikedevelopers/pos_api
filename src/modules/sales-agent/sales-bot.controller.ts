@@ -67,6 +67,7 @@ export class SalesBotController {
       delivery_modes: dto.delivery_modes,
       pickup_address: dto.pickup_address,
       off_topic_limit: dto.off_topic_limit,
+      after_hours_follow_up_enabled: dto.after_hours_follow_up_enabled,
     });
   }
 

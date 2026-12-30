@@ -181,6 +181,11 @@ export const SELLER_TOOLS: readonly GeminiFunctionDeclaration[] = [
     },
   },
   {
+    name: 'register_order_interest',
+    description:
+      'SOLO con el negocio cerrado. Llámala cuando el cliente quiere pedir o comprar algo (o traía un pedido a medias): queda anotado para escribirle cuando abramos. NO la uses si solo pregunta horario, dirección o información sin intención de pedir.',
+  },
+  {
     name: 'flag_off_topic',
     description:
       'Llámala cuando el mensaje del cliente NO es para el negocio: molestar o provocar (preguntas sobre ti, si eres un bot, si tienes sentimientos), drogas, sexo, insultos, bromas o mensajes sin sentido, o insistir con eso después de que ya le dijiste a qué se dedica el negocio. NO la uses por preguntar de buena fe por un producto que no venden, ni por saludar, ni por preguntas del negocio (horario, ubicación, pagos, entregas). Te dice cómo responder.',

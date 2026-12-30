@@ -1,3 +1,4 @@
+import type { PendingChatsService } from '../pending-chats.service';
 import type { ProductPhotoReader } from '../product-photo-reader.service';
 import type { ConfigService } from '@nestjs/config';
 
@@ -93,6 +94,7 @@ const makeManager = (env: SalesBotConfig): Harness => {
     {} as unknown as AgentChatLogService,
     {} as unknown as ChatReplyCoalescer,
     {} as unknown as ProductPhotoReader,
+    {} as unknown as PendingChatsService,
   );
   return {
     manager,

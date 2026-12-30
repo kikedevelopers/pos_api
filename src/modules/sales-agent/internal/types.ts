@@ -1,3 +1,5 @@
+import type { AgentFailure } from './pending-chats';
+
 /** Una línea de un pedido cerrado por el vendedor. */
 export interface ClosedOrderItem {
   name: string;
@@ -52,4 +54,8 @@ export interface SellerReply {
    * envía; el canal la rehace con todos los mensajes.
    */
   aborted?: boolean;
+  /** El agente no pudo atender bien este mensaje (queda en Agente → Pendientes). */
+  failure?: AgentFailure;
+  /** Negocio cerrado y el cliente quiso pedir. */
+  order_interest?: boolean;
 }

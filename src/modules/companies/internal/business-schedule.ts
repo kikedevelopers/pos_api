@@ -69,6 +69,29 @@ export const getScheduleStatus = (
   return { is_open: false };
 };
 
+/**
+ * Instante en que el negocio vuelve a abrir. `null` si está abierto, atiende
+ * 24/7 o no hay ningún día de atención.
+ */
+export const getNextOpening = (
+  hours: BusinessHours | null | undefined,
+  now: Date = new Date(),
+): Date | null => {
+  const status = getScheduleStatus(hours, now);
+  if (!hours || !status || status.is_open) return null;
+
+  const local = dayjs(now).tz(APP_TIMEZONE);
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const date = local.add(offset, 'day').format('YYYY-MM-DD');
+    const day = dayjs.tz(`${date} 12:00:00`, APP_TIMEZONE).day() || 7;
+    const shift = hours.days.find((d) => d.day === day);
+    if (!shift?.is_open) continue;
+    const opening = dayjs.tz(`${date} ${shift.open_time}:00`, APP_TIMEZONE).toDate();
+    if (opening.getTime() > now.getTime()) return opening;
+  }
+  return null;
+};
+
 const shiftText = (shift: BusinessShift | undefined): string =>
   shift?.is_open ? `${formatTime(shift.open_time)} a ${formatTime(shift.close_time)}` : 'cerrado';
 
