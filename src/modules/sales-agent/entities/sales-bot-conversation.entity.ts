@@ -24,6 +24,9 @@ import type { SellerCart } from '../internal/cart';
 @Index('idx_sales_bot_conversations_chat_unique', ['company_id', 'channel', 'chat_id'], {
   unique: true,
 })
+@Index('idx_sales_bot_conversations_unanswered', ['last_message_at'], {
+  where: `"last_message_author" = 'customer'`,
+})
 @Check('chk_sales_bot_conversations_chat_not_empty', 'length(btrim(chat_id)) > 0')
 export class SalesBotConversationEntity {
   @PrimaryGeneratedColumn({ type: 'bigint' })

@@ -77,6 +77,34 @@ Para que el cliente PlacePos pueda alternar entre los dos modos **sin tocar el f
 - Folios per-company: `UNIQUE(company_id, ticket_type)` en `ticket_settings`; incremento atómico vía `UPDATE ... RETURNING`.
 - Detalle: skill `invoice-and-notes`.
 
+### 2.9 Eficiencia e índices (OBLIGATORIO)
+
+La app se construye SIEMPRE en pro de la eficiencia y la rapidez; el consumo de CPU
+de Postgres importa. **Cada vez que se cree o modifique una tabla, o se añada o
+cambie una consulta, hay que evaluar de forma profesional si hace falta un índice.**
+Una funcionalidad no está terminada mientras una consulta suya dependa de recorrer
+una tabla que crece.
+
+Antes de dar por terminado el trabajo:
+
+1. **Lista todas las consultas** nuevas o afectadas: `WHERE`, `JOIN`, `ORDER BY`,
+   `EXISTS`, y las de crons, webhooks y contadores (se ejecutan sin parar).
+2. **Revisa las llaves foráneas** que apuntan a filas que se puedan borrar o
+   archivar, incluidas las de cascada: Postgres NO las indexa solo.
+3. **Mide con `EXPLAIN (ANALYZE, BUFFERS)`** sobre datos con volumen realista
+   (una base desechable sembrada; en una tabla vacía el plan no dice nada).
+4. **Elige el índice adecuado**: `company_id` primero en consultas por negocio,
+   parcial (`WHERE ...`) cuando solo interesa una fracción, y sin duplicar uno que
+   ya sirva. Cada índice encarece las escrituras: si no se justifica, no se crea.
+5. **Deja constancia** al entregar: qué índice se creó, o por qué no hace falta,
+   con la medida.
+
+El índice va en una migración (con su test) y en el `@Index` de la entidad. Sobre
+tablas grandes en producción, valora `CREATE INDEX CONCURRENTLY`
+(`transaction = false`) para no bloquear escrituras.
+
+---
+
 ## 3. Stack y convenciones
 
 - **NestJS 10.4.15** + TypeScript estricto + **pnpm**.
