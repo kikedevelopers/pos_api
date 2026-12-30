@@ -5,36 +5,48 @@ import { DataSource, EntityManager } from 'typeorm';
 import { Company } from '@/modules/companies/entities/company.entity';
 import { ProductImagesService } from '@/modules/product-images/product-images.service';
 
-import { PRODUCT_TREE_CTE, PRODUCT_PROTECTION_CTE } from './tenant-inventory.sql';
+import { BATCH_TREE_CTE, LOCK_BATCH_SQL, PRODUCT_PROTECTION_CTE } from './tenant-inventory.sql';
 
 export interface ClearTenantInventoryResult {
-  /** Productos borrados físicamente (no tenían historial de negocio). */
+  /** Productos borrados físicamente en este lote (sin historial de negocio). */
   deleted: number;
-  /** Productos archivados por tener historial (o pertenecer a un árbol que lo tiene). */
+  /** Productos archivados en este lote por tener historial su árbol. */
   archived: number;
-  /** Productos activos que quedan tras la operación. Debe ser 0. */
+  /** Productos activos que aún quedan en la company. */
   remaining: number;
+  /** Cursor del siguiente lote; `null` cuando ya no queda nada por procesar. */
+  next_cursor: number | null;
 }
 
-/** Tope de vueltas del borrado por niveles; la jerarquía real es de 2–3. */
-const MAX_DEPTH_PASSES = 12;
+export interface ClearTenantInventoryBatch {
+  after_id?: number;
+  limit?: number;
+}
+
+/** Árboles de producto (base + presentaciones) por lote. */
+export const DEFAULT_CLEAR_BATCH_SIZE = 250;
+export const MAX_CLEAR_BATCH_SIZE = 500;
 
 /**
- * Vacía el inventario de un tenant desde el panel superadmin. IRREVERSIBLE en
- * su parte destructiva.
+ * Vacía el inventario de un tenant desde el panel superadmin, UN LOTE por
+ * llamada. IRREVERSIBLE en su parte destructiva.
+ *
+ * El panel llama en bucle pasando `next_cursor` hasta recibir `null`. Cada lote
+ * es una transacción corta (no bloquea la app ni llega al timeout del proxy) y
+ * lleva árboles completos, así que interrumpir a la mitad deja datos coherentes
+ * y se puede volver a empezar desde cero sin riesgo.
  *
  * Estrategia (acordada con el negocio):
- *   - Producto SIN historial de negocio → se BORRA. Su `product_prices` e
- *     `inventory_shares` caen por cascada de la FK; su historial interno de
- *     costo/precio se borra explícitamente (esas FK son NO ACTION).
+ *   - Producto SIN historial de negocio → se BORRA. Precios, variantes, tags y
+ *     demás caen por cascada de la FK; el historial interno de costo/precio se
+ *     borra explícitamente (esas FK son NO ACTION).
  *   - Producto CON historial (ventas, compras, notas o movimientos), o que
  *     pertenece a un árbol donde alguien lo tiene → se ARCHIVA. El histórico de
  *     ventas del cliente queda intacto y, como los índices únicos de
  *     nombre/SKU/código son parciales (`WHERE is_archived = false`), el nombre
  *     queda libre para volver a cargar el catálogo.
  *
- * En ambos casos el cliente ve su inventario en cero. Categorías, empaques y
- * proveedores NO se tocan: al recargar se reutilizan por nombre.
+ * Categorías, empaques y proveedores NO se tocan: al recargar se reutilizan.
  */
 @Injectable()
 export class ClearTenantInventoryAction {
@@ -46,7 +58,10 @@ export class ClearTenantInventoryAction {
     private readonly productImages: ProductImagesService,
   ) {}
 
-  async execute(companyId: number): Promise<ClearTenantInventoryResult> {
+  async execute(
+    companyId: number,
+    { after_id = 0, limit = DEFAULT_CLEAR_BATCH_SIZE }: ClearTenantInventoryBatch = {},
+  ): Promise<ClearTenantInventoryResult> {
     const { result, imagesToDelete } = await this.dataSource.transaction(async (manager) => {
       const company = await manager
         .getRepository(Company)
@@ -55,11 +70,22 @@ export class ClearTenantInventoryAction {
         throw new NotFoundException(`Company ${companyId} no existe.`);
       }
 
-      const { deletableIds, protectedIds } = await this.classify(manager, companyId);
+      // Si alguien está usando esas filas, mejor fallar rápido que encolar a la app.
+      await manager.query(`SET LOCAL lock_timeout = '5s'`);
+      const members = await manager.query<{ id: string; root_id: string }[]>(LOCK_BATCH_SQL, [
+        companyId,
+        after_id,
+        limit,
+      ]);
+
+      const { deletableIds, protectedIds } = await this.classify(
+        manager,
+        companyId,
+        members.map((m) => m.id),
+      );
 
       // Las rutas de los que se van a BORRAR hay que leerlas ANTES: después del
-      // DELETE ya no queda quién apunte a esos archivos y se quedarían en el
-      // bucket para siempre.
+      // DELETE ya no queda quién apunte a esos archivos.
       const imagesToDelete = await this.loadImages(manager, deletableIds);
 
       const archived = await this.archive(manager, protectedIds);
@@ -73,16 +99,19 @@ export class ClearTenantInventoryAction {
         [companyId],
       );
 
+      const roots = [...new Set(members.map((m) => Number(m.root_id)))];
+      const next_cursor = roots.length === limit ? Math.max(...roots) : null;
+
       this.logger.log(
-        `Inventario vaciado (company ${companyId}): ${deleted} borrados, ${archived} archivados.`,
+        `Lote de inventario (company ${companyId}): ${deleted} borrados, ${archived} archivados.`,
       );
       return {
-        result: { deleted, archived, remaining: Number(remaining) },
+        result: { deleted, archived, remaining: Number(remaining), next_cursor },
         imagesToDelete,
       };
     });
 
-    // Fuera de la transacción: si el vaciado se revirtiera, los archivos ya no
+    // Fuera de la transacción: si el lote se revirtiera, los archivos ya no
     // estarían. Un fallo del bucket no puede deshacer lo que ya se borró en BD.
     await this.productImages.removeImages(imagesToDelete, companyId);
 
@@ -101,24 +130,24 @@ export class ClearTenantInventoryAction {
     return rows.map((r) => r.image);
   }
 
-  /**
-   * Separa los productos de la company en borrables y protegidos. Incluye los ya
-   * archivados: si no tienen historial también se borran (limpieza), y si lo
-   * tienen simplemente siguen archivados.
-   */
+  /** Separa los productos del lote en borrables y protegidos. */
   private async classify(
     manager: EntityManager,
     companyId: number,
+    ids: string[],
   ): Promise<{ deletableIds: string[]; protectedIds: string[] }> {
+    if (ids.length === 0) {
+      return { deletableIds: [], protectedIds: [] };
+    }
     const rows = await manager.query<{ id: string; protected: boolean; is_archived: boolean }[]>(
       `
-      ${PRODUCT_TREE_CTE},
+      ${BATCH_TREE_CTE},
       ${PRODUCT_PROTECTION_CTE}
       SELECT p.id, pr.protected, p.is_archived
       FROM prod p
       JOIN protection pr ON pr.id = p.id
       `,
-      [companyId],
+      [companyId, ids],
     );
 
     return {
@@ -147,10 +176,9 @@ export class ClearTenantInventoryAction {
   }
 
   /**
-   * Borra los productos sin historial. Primero su historial interno (FK NO
-   * ACTION) y luego los productos "de abajo hacia arriba": en cada vuelta se
-   * borran los que ya no tienen hijos, de modo que `products.parent_id` nunca
-   * se viola por mucha profundidad que tenga la jerarquía.
+   * Borra los productos sin historial. Primero lo que les apunta con FK NO
+   * ACTION y luego todos en UNA sentencia: Postgres valida `parent_id` al final
+   * de ella, y el lote trae el árbol completo.
    */
   private async deleteProducts(manager: EntityManager, ids: string[]): Promise<number> {
     if (ids.length === 0) {
@@ -163,29 +191,20 @@ export class ClearTenantInventoryAction {
     await manager.query(`DELETE FROM product_price_history WHERE product_id = ANY($1::bigint[])`, [
       ids,
     ]);
+    // Solo quedan combos que también se borran: si el combo tuviera historial,
+    // sus componentes estarían protegidos.
+    await manager.query(
+      `DELETE FROM combo_components WHERE component_product_id = ANY($1::bigint[])`,
+      [ids],
+    );
 
-    let deleted = 0;
-    for (let pass = 0; pass < MAX_DEPTH_PASSES && deleted < ids.length; pass++) {
-      const removed = await manager.query<{ id: string }[]>(
-        `DELETE FROM products p
-          WHERE p.id = ANY($1::bigint[])
-            AND NOT EXISTS (SELECT 1 FROM products c WHERE c.parent_id = p.id)
-          RETURNING p.id`,
-        [ids],
-      );
-      if (removed.length === 0) {
-        break;
-      }
-      deleted += removed.length;
-    }
-
-    if (deleted < ids.length) {
-      // No debería ocurrir: significaría una jerarquía cíclica o una FK nueva
-      // sin contemplar. Se avisa en vez de dejarlo pasar en silencio.
-      this.logger.warn(
-        `Quedaron ${ids.length - deleted} productos sin borrar (jerarquía inesperada).`,
-      );
-    }
-    return deleted;
+    // `query` de un DELETE ... RETURNING devuelve [filas, total], no las filas:
+    // se cuenta con un SELECT sobre la CTE.
+    const [{ count }] = await manager.query<{ count: string }[]>(
+      `WITH removed AS (DELETE FROM products WHERE id = ANY($1::bigint[]) RETURNING 1)
+       SELECT count(*) AS count FROM removed`,
+      [ids],
+    );
+    return Number(count);
   }
 }

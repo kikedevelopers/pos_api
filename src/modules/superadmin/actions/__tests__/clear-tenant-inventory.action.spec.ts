@@ -1,207 +1,247 @@
 import { NotFoundException } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 
+import { SuperadminClearInventoryQueryDto } from '../../dto/superadmin-tenant-inventory.dto';
 import { ClearTenantInventoryAction } from '../clear-tenant-inventory.action';
 
-type ProductRow = { id: string; protected: boolean; is_archived: boolean };
+type ProductRow = {
+  id: string;
+  protected: boolean;
+  is_archived: boolean;
+  root_id?: string;
+  image?: string;
+};
 
-/**
- * Manager mock: responde a las cuatro consultas del action según el SQL que
- * recibe (clasificación, archivado, borrado por niveles y conteo final).
- * `deletedByPass` simula la jerarquía: cada vuelta borra el lote indicado.
- */
-function buildManager(rows: ProductRow[], deletedByPass?: string[][]) {
-  const calls: string[] = [];
-  let pass = 0;
-  const deletable = rows.filter((r) => !r.protected).map((r) => r.id);
+/** Manager mock: responde según el SQL que recibe. */
+function buildAction(rows: ProductRow[], options: { failOn?: string; company?: boolean } = {}) {
+  const deletable = rows.filter((r) => !r.protected);
+  const events: string[] = [];
 
   const answer = (sql: string): unknown => {
-    calls.push(sql.replace(/\s+/g, ' ').trim());
+    if (sql.includes('FOR UPDATE')) {
+      return rows.map((r) => ({ id: r.id, root_id: r.root_id ?? r.id }));
+    }
     if (sql.includes('JOIN protection')) {
       return rows;
     }
     if (sql.startsWith('UPDATE products')) {
-      return [[], rows.filter((r) => r.protected).length];
+      return [[], rows.length - deletable.length];
+    }
+    if (sql.includes('SELECT image')) {
+      return deletable.filter((r) => r.image).map((r) => ({ image: r.image }));
     }
     if (sql.includes('DELETE FROM products')) {
-      const batch = deletedByPass ? (deletedByPass[pass] ?? []) : pass === 0 ? deletable : [];
-      pass += 1;
-      return batch.map((id) => ({ id }));
+      return [{ count: String(deletable.length) }];
     }
     if (sql.includes('count(*) AS remaining')) {
-      return [{ remaining: '0' }];
+      return [{ remaining: '7' }];
     }
     return [];
   };
 
-  const query = jest.fn(
-    (sql: string, _params?: unknown[]): Promise<unknown> => Promise.resolve(answer(sql)),
-  );
-
+  const query = jest.fn((sql: string, _params?: unknown[]): Promise<unknown> => {
+    if (options.failOn && sql.includes(options.failOn)) {
+      return Promise.reject(new Error('boom'));
+    }
+    return Promise.resolve(answer(sql));
+  });
   const manager = {
     query,
-    getRepository: () => ({ findOne: (): Promise<unknown> => Promise.resolve({ id: '9' }) }),
+    getRepository: () => ({
+      findOne: (): Promise<unknown> =>
+        Promise.resolve(options.company === false ? null : { id: '9' }),
+    }),
   };
-  return { manager, query, calls };
-}
-
-function buildAction(manager: unknown) {
   const dataSource = {
-    transaction: (cb: (m: unknown) => Promise<unknown>) => cb(manager),
+    transaction: async (cb: (m: unknown) => Promise<unknown>) => {
+      const value = await cb(manager);
+      events.push('commit');
+      return value;
+    },
   };
-  return new ClearTenantInventoryAction(dataSource as never, buildImagesStub().service);
-}
+  const images = {
+    removeImages: jest.fn((_names: string[], _companyId: number) => {
+      events.push('gcs');
+      return Promise.resolve(0);
+    }),
+    markArchivedForPurge: jest.fn(() => Promise.resolve()),
+  };
+  const sqls = (): string[] => query.mock.calls.map(([sql]) => sql.replace(/\s+/g, ' ').trim());
+  const callWith = (fragment: string) =>
+    query.mock.calls.find(([sql]) => sql.replace(/\s+/g, ' ').includes(fragment));
 
-/**
- * Doble del servicio de imágenes: los productos de estos casos no tienen foto,
- * así que solo hace falta que las llamadas no exploten.
- */
-function buildImagesStub() {
-  const removeImages = jest.fn(() => Promise.resolve(0));
-  const markArchivedForPurge = jest.fn(() => Promise.resolve());
   return {
-    removeImages,
-    markArchivedForPurge,
-    service: { removeImages, markArchivedForPurge } as never,
+    action: new ClearTenantInventoryAction(dataSource as never, images as never),
+    images,
+    events,
+    query,
+    sqls,
+    callWith,
   };
 }
 
-describe('ClearTenantInventoryAction', () => {
+const row = (id: string, extra: Partial<ProductRow> = {}): ProductRow => ({
+  id,
+  protected: false,
+  is_archived: false,
+  ...extra,
+});
+
+describe('ClearTenantInventoryAction (por lotes)', () => {
   it('borra los productos sin historial y archiva los protegidos', async () => {
-    const { manager } = buildManager([
-      { id: '1', protected: false, is_archived: false },
-      { id: '2', protected: false, is_archived: false },
-      { id: '3', protected: true, is_archived: false },
+    const h = buildAction([row('1'), row('2'), row('3', { protected: true })]);
+
+    await expect(h.action.execute(9)).resolves.toEqual({
+      deleted: 2,
+      archived: 1,
+      remaining: 7,
+      next_cursor: null,
+    });
+  });
+
+  it('pide el lote desde el cursor y con el tamaño indicado', async () => {
+    const h = buildAction([row('50')]);
+
+    await h.action.execute(9, { after_id: 40, limit: 100 });
+
+    expect(h.callWith('FOR UPDATE')?.[1]).toEqual([9, 40, 100]);
+  });
+
+  it('sin parámetros arranca en 0 con lotes de 250', async () => {
+    const h = buildAction([]);
+
+    await h.action.execute(9);
+
+    expect(h.callWith('FOR UPDATE')?.[1]).toEqual([9, 0, 250]);
+  });
+
+  it('lote lleno: devuelve como cursor la mayor raíz (cuenta árboles, no filas)', async () => {
+    const h = buildAction([row('10'), row('99', { root_id: '10' }), row('20')]);
+
+    const result = await h.action.execute(9, { limit: 2 });
+
+    expect(result.next_cursor).toBe(20);
+  });
+
+  it('lote incompleto: no hay siguiente', async () => {
+    const h = buildAction([row('10')]);
+
+    await expect(h.action.execute(9, { limit: 2 })).resolves.toMatchObject({ next_cursor: null });
+  });
+
+  it('lote vacío: no clasifica, no borra ni archiva', async () => {
+    const h = buildAction([]);
+
+    const result = await h.action.execute(9);
+
+    expect(result).toEqual({ deleted: 0, archived: 0, remaining: 7, next_cursor: null });
+    expect(h.sqls().some((s) => /JOIN protection|DELETE|UPDATE products/.test(s))).toBe(false);
+  });
+
+  it('no vuelve a archivar los ya archivados', async () => {
+    const h = buildAction([
+      row('1', { protected: true, is_archived: true }),
+      row('2', { protected: true }),
     ]);
 
-    const result = await buildAction(manager).execute(9);
+    await h.action.execute(9);
 
-    expect(result).toEqual({ deleted: 2, archived: 1, remaining: 0 });
+    expect(h.callWith('UPDATE products')?.[1]).toEqual([['2']]);
   });
 
-  it('no vuelve a archivar los que ya estaban archivados', async () => {
-    const { manager, query } = buildManager([
-      { id: '1', protected: true, is_archived: true },
-      { id: '2', protected: true, is_archived: false },
-    ]);
+  it('borra también los archivados sin historial', async () => {
+    const h = buildAction([row('1', { is_archived: true }), row('2')]);
 
-    await buildAction(manager).execute(9);
+    await h.action.execute(9);
 
-    const update = query.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE products'));
-    expect(update?.[1]).toEqual([['2']]);
+    expect(h.callWith('DELETE FROM products')?.[1]).toEqual([['1', '2']]);
   });
 
-  it('borra también los archivados que no tienen historial (limpieza)', async () => {
-    const { manager, query } = buildManager([
-      { id: '1', protected: false, is_archived: true },
-      { id: '2', protected: false, is_archived: false },
-    ]);
+  it('todo protegido: no ejecuta borrados', async () => {
+    const h = buildAction([row('1', { protected: true })]);
 
-    const result = await buildAction(manager).execute(9);
+    await h.action.execute(9);
 
-    expect(result.deleted).toBe(2);
-    const del = query.mock.calls.find(([sql]) => String(sql).includes('DELETE FROM products'));
-    expect(del?.[1]).toEqual([['1', '2']]);
-  });
-
-  it('borra por niveles: presentaciones primero, luego su base', async () => {
-    // '10' es base de '11'; la primera vuelta solo puede borrar la hoja.
-    const { manager, query } = buildManager(
-      [
-        { id: '10', protected: false, is_archived: false },
-        { id: '11', protected: false, is_archived: false },
-      ],
-      [['11'], ['10'], []],
-    );
-
-    const result = await buildAction(manager).execute(9);
-
-    expect(result.deleted).toBe(2);
-    const deletes = query.mock.calls.filter(([sql]) =>
-      String(sql).includes('DELETE FROM products'),
-    );
-    expect(deletes).toHaveLength(2);
-  });
-
-  it('no ejecuta borrados si todo está protegido', async () => {
-    const { manager, query } = buildManager([
-      { id: '1', protected: true, is_archived: false },
-      { id: '2', protected: true, is_archived: false },
-    ]);
-
-    const result = await buildAction(manager).execute(9);
-
-    expect(result).toEqual({ deleted: 0, archived: 2, remaining: 0 });
-    expect(query.mock.calls.some(([sql]) => String(sql).includes('DELETE FROM products'))).toBe(
-      false,
-    );
-  });
-
-  it('no ejecuta el UPDATE si no hay nada que archivar', async () => {
-    const { manager, query } = buildManager([{ id: '1', protected: false, is_archived: false }]);
-
-    await buildAction(manager).execute(9);
-
-    expect(query.mock.calls.some(([sql]) => String(sql).startsWith('UPDATE products'))).toBe(false);
-  });
-
-  it('inventario vacío: no toca nada', async () => {
-    const { manager, query } = buildManager([]);
-
-    const result = await buildAction(manager).execute(9);
-
-    expect(result).toEqual({ deleted: 0, archived: 0, remaining: 0 });
-    // Solo la clasificación y el conteo final.
-    expect(query).toHaveBeenCalledTimes(2);
-  });
-
-  it('404 si la company no existe', async () => {
-    const manager = {
-      query: jest.fn(),
-      getRepository: () => ({ findOne: (): Promise<unknown> => Promise.resolve(null) }),
-    };
-    await expect(buildAction(manager).execute(404)).rejects.toBeInstanceOf(NotFoundException);
-    expect(manager.query).not.toHaveBeenCalled();
-  });
-
-  it('corta el bucle si una jerarquía imposible impide borrar (no cuelga)', async () => {
-    const { manager, query } = buildManager(
-      [
-        { id: '1', protected: false, is_archived: false },
-        { id: '2', protected: false, is_archived: false },
-      ],
-      [[]], // ninguna vuelta borra nada
-    );
-
-    const result = await buildAction(manager).execute(9);
-
-    expect(result.deleted).toBe(0);
-    const deletes = query.mock.calls.filter(([sql]) =>
-      String(sql).includes('DELETE FROM products'),
-    );
-    expect(deletes).toHaveLength(1); // se detiene en cuanto una vuelta no avanza
+    expect(h.sqls().some((s) => s.includes('DELETE'))).toBe(false);
   });
 
   it('archiva sacando el producto del POS', async () => {
-    const { manager, calls } = buildManager([{ id: '1', protected: true, is_archived: false }]);
+    const h = buildAction([row('1', { protected: true })]);
 
-    await buildAction(manager).execute(9);
+    await h.action.execute(9);
 
-    const update = calls.find((sql) => sql.startsWith('UPDATE products'));
+    const update = h.sqls().find((s) => s.startsWith('UPDATE products'));
     expect(update).toContain('is_archived = true');
     expect(update).toContain('show_in_pos = false');
   });
 
-  it('borra el historial interno de precio y costo antes que el producto', async () => {
-    const { manager, calls } = buildManager([{ id: '1', protected: false, is_archived: false }]);
+  it('borra lo que apunta con FK y luego los productos en una sola sentencia', async () => {
+    const h = buildAction([row('1'), row('2')]);
 
-    await buildAction(manager).execute(9);
+    await h.action.execute(9);
 
-    const costIdx = calls.findIndex((s) => s.includes('DELETE FROM product_cost_history'));
-    const priceIdx = calls.findIndex((s) => s.includes('DELETE FROM product_price_history'));
-    const prodIdx = calls.findIndex((s) => s.includes('DELETE FROM products'));
-    expect(costIdx).toBeGreaterThanOrEqual(0);
-    expect(priceIdx).toBeGreaterThanOrEqual(0);
-    expect(costIdx).toBeLessThan(prodIdx);
-    expect(priceIdx).toBeLessThan(prodIdx);
+    const deletes = h.sqls().filter((s) => s.includes('DELETE FROM'));
+    expect(deletes.map((s) => /DELETE FROM (\w+)/.exec(s)?.[1])).toEqual([
+      'product_cost_history',
+      'product_price_history',
+      'combo_components',
+      'products',
+    ]);
   });
+
+  it('pone lock_timeout antes de bloquear filas', async () => {
+    const h = buildAction([row('1')]);
+
+    await h.action.execute(9);
+
+    expect(h.sqls()[0]).toContain('SET LOCAL lock_timeout');
+  });
+
+  it('borra del bucket solo después del commit y solo lo de los borrados', async () => {
+    const h = buildAction([
+      row('1', { image: 'inventory_items/9/a.jpg' }),
+      row('2', { protected: true, image: 'inventory_items/9/b.jpg' }),
+    ]);
+
+    await h.action.execute(9);
+
+    expect(h.images.removeImages).toHaveBeenCalledWith(['inventory_items/9/a.jpg'], 9);
+    expect(h.images.markArchivedForPurge).toHaveBeenCalledWith(expect.anything(), 9, [2]);
+    expect(h.events).toEqual(['commit', 'gcs']);
+  });
+
+  it('si la BD falla, no toca el bucket', async () => {
+    const h = buildAction([row('1', { image: 'inventory_items/9/a.jpg' })], {
+      failOn: 'DELETE FROM products',
+    });
+
+    await expect(h.action.execute(9)).rejects.toThrow('boom');
+    expect(h.images.removeImages).not.toHaveBeenCalled();
+  });
+
+  it('404 si la company no existe', async () => {
+    const h = buildAction([], { company: false });
+
+    await expect(h.action.execute(404)).rejects.toBeInstanceOf(NotFoundException);
+    expect(h.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('SuperadminClearInventoryQueryDto', () => {
+  const errors = (query: object) =>
+    validateSync(plainToInstance(SuperadminClearInventoryQueryDto, query)).map((e) => e.property);
+
+  it.each([{}, { after_id: '0', limit: '1' }, { after_id: '812', limit: '500' }])(
+    'acepta %j',
+    (query) => expect(errors(query)).toEqual([]),
+  );
+
+  it.each([
+    [{ limit: '0' }, 'limit'],
+    [{ limit: '501' }, 'limit'],
+    [{ limit: '1.5' }, 'limit'],
+    [{ after_id: '-1' }, 'after_id'],
+    [{ after_id: 'abc' }, 'after_id'],
+  ])('rechaza %j', (query, property) => expect(errors(query)).toEqual([property]));
 });

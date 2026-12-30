@@ -78,6 +78,7 @@ async function buildHarness(options: { maxSizeBytes?: number; isConfigured?: boo
 
   return {
     service: module.get(ProductImagesService),
+    storage: module.get<{ remove: (name: string) => Promise<boolean> }>(ProductImageStorageService),
     manager,
     updates: () => updates,
     entitiesUpdated: () => entitiesUpdated,
@@ -241,5 +242,34 @@ describe('ProductImagesService · limpieza de borrados duros', () => {
     const h = await buildHarness();
 
     expect(await h.service.removeImages([], 42)).toBe(0);
+  });
+
+  it('removeImages borra en tandas de máximo 20 en paralelo', async () => {
+    const h = await buildHarness();
+    const storage = h.storage;
+    let inFlight = 0;
+    let peak = 0;
+    storage.remove = async () => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return true;
+    };
+    const names = Array.from({ length: 45 }, (_, i) => `inventory_items/42/${i}.jpg`);
+
+    expect(await h.service.removeImages(names, 42)).toBe(45);
+    expect(peak).toBe(20);
+  });
+
+  it('removeImages solo cuenta las que GCS sí borró y sigue con las demás', async () => {
+    const h = await buildHarness();
+    h.storage.remove = (name: string) => Promise.resolve(!name.endsWith('falla.jpg'));
+
+    const removed = await h.service.removeImages(
+      ['inventory_items/42/falla.jpg', 'inventory_items/42/ok.jpg', 'https://x.com/a.jpg'],
+      42,
+    );
+
+    expect(removed).toBe(1);
   });
 });
