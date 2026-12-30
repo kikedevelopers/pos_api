@@ -16,6 +16,7 @@ import {
 import { burstGraceMs } from '../../internal/burst-timing';
 import type { ProductPhoto } from '../../internal/types';
 import { deliverReply, photoLogText } from '../../internal/reply-delivery';
+import type { PendingChatsService } from '../../pending-chats.service';
 import type { ProductPhotoReader } from '../../product-photo-reader.service';
 import { TelegramClient, type TelegramIncomingMessage } from './telegram.client';
 
@@ -45,6 +46,8 @@ export interface TelegramBotWorkerParams {
   coalescer: ChatReplyCoalescer;
   /** Lee las fotos de productos que el agente envía. Sin él, no envía fotos. */
   photos?: ProductPhotoReader;
+  /** Agente → Pendientes (lo que no se pudo entregar). */
+  pending?: PendingChatsService;
   /** Inyectable para tests; por defecto se crea con el token. */
   client?: TelegramClient;
 }
@@ -380,11 +383,15 @@ export class TelegramBotWorker {
 
       await sessions.append(sessionKey, { role: 'assistant', content: result.reply });
       const photos = this.params.photos;
+      let undelivered = false;
       const delivered = await deliverReply(
         result.reply,
         photos ? result.images : [],
         {
-          sendText: (text) => this.client.sendMessage(update.chatId, text, businessConnectionId),
+          sendText: async (text) => {
+            const sent = await this.client.sendMessage(update.chatId, text, businessConnectionId);
+            undelivered ||= sent === false;
+          },
           sendImage: async (photo, caption) => {
             const file = await photos?.read(photo.path);
             if (!file) {
@@ -408,6 +415,9 @@ export class TelegramBotWorker {
         await this.log(update, conversationId, 'agent', photoLogText(photo), 'image', photo);
       }
       await this.log(update, conversationId, 'agent', result.reply);
+      if (undelivered) {
+        await this.params.pending?.flagError(sessionKey, 'send_failed');
+      }
 
       // Avisa al dueño de cada pedido cerrado, deduplicando: si el modelo cerró el
       // mismo pedido dos veces (doble "sí"), solo se notifica una vez.
@@ -435,6 +445,11 @@ export class TelegramBotWorker {
         }
       }
       return 'done';
+    } catch (error) {
+      if (!context.signal.aborted) {
+        await this.params.pending?.flagError(sessionKey, 'exception');
+      }
+      throw error;
     } finally {
       clearInterval(typingTimer);
       if (!stillTyping) {

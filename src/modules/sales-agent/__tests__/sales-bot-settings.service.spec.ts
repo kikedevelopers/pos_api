@@ -13,6 +13,7 @@ const EXTRAS = {
   delivery_modes: ['pickup', 'delivery'],
   pickup_address: '',
   off_topic_limit: 3,
+  after_hours_follow_up_enabled: false,
 };
 const DEFAULTS = {
   bot_name: '',
@@ -355,5 +356,23 @@ describe('SalesBotSettingsService · límite de mensajes fuera de tema', () => {
   it('valor corrupto en BD cae al default', async () => {
     const { service } = makeService({ off_topic_limit: 99 } as never);
     expect((await service.get(7)).off_topic_limit).toBe(3);
+  });
+});
+
+describe('SalesBotSettingsService · saludo al abrir', () => {
+  it('nace apagado', async () => {
+    await expect(makeService(null).service.get(7)).resolves.toMatchObject({
+      after_hours_follow_up_enabled: false,
+    });
+  });
+
+  it('se puede encender y, si se omite, se conserva', async () => {
+    const on = await makeService(null).service.update(7, { after_hours_follow_up_enabled: true });
+    expect(on.after_hours_follow_up_enabled).toBe(true);
+    const kept = await makeService({
+      company_id: '7',
+      after_hours_follow_up_enabled: true,
+    }).service.update(7, { bot_name: 'Ana' });
+    expect(kept.after_hours_follow_up_enabled).toBe(true);
   });
 });

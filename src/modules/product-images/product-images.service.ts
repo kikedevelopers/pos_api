@@ -45,6 +45,9 @@ export interface ProductImageSettings {
  * §3.1 del proyecto). Es lo que consumen `ProductsController` y las actions de
  * productos que necesitan tocar imágenes.
  */
+/** Borrados simultáneos contra el bucket. */
+const REMOVE_CONCURRENCY = 20;
+
 @Injectable()
 export class ProductImagesService {
   constructor(
@@ -173,18 +176,21 @@ export class ProductImagesService {
     if (objectNames.length === 0 || !this.storage.isConfigured) {
       return 0;
     }
+    const owned = objectNames.filter(
+      (name) =>
+        !isExternalImageUrl(name) && isObjectOwnedByCompany(name, this.storage.prefix, companyId),
+    );
     let removed = 0;
-    for (const objectName of objectNames) {
-      if (isExternalImageUrl(objectName)) {
-        continue;
-      }
-      if (!isObjectOwnedByCompany(objectName, this.storage.prefix, companyId)) {
-        continue;
-      }
-      this.cache.invalidate(objectName);
-      if (await this.storage.remove(objectName)) {
-        removed += 1;
-      }
+    // En tandas paralelas: de a una tardaría minutos y todas a la vez agotaría
+    // sockets y memoria.
+    for (let i = 0; i < owned.length; i += REMOVE_CONCURRENCY) {
+      const results = await Promise.all(
+        owned.slice(i, i + REMOVE_CONCURRENCY).map((name) => {
+          this.cache.invalidate(name);
+          return this.storage.remove(name);
+        }),
+      );
+      removed += results.filter(Boolean).length;
     }
     return removed;
   }

@@ -50,10 +50,7 @@ import {
   UpdateElectronicBillingAction,
   type UpdateElectronicBillingResult,
 } from './actions/update-electronic-billing.action';
-import {
-  UpdateAiAccessAction,
-  type UpdateAiAccessResult,
-} from './actions/update-ai-access.action';
+import { UpdateAiAccessAction, type UpdateAiAccessResult } from './actions/update-ai-access.action';
 import { UpdatePosModeAction, type UpdatePosModeResult } from './actions/update-pos-mode.action';
 import { UpdateSubscriptionAction } from './actions/update-subscription.action';
 import { UpdateTenantCompanyAction } from './actions/update-tenant-company.action';
@@ -79,6 +76,7 @@ import {
 } from './dto/superadmin-subscription-response.dto';
 import { SuperadminTenantDetailDto } from './dto/superadmin-tenant-detail.dto';
 import {
+  SuperadminClearInventoryQueryDto,
   SuperadminClearInventoryResponseDto,
   SuperadminTenantInventoryDto,
   toSuperadminClearInventoryResponseDto,
@@ -523,28 +521,34 @@ export class SuperadminController {
   // --------------------------------------------------------------------------
 
   @Delete('tenants/:companyId/inventory')
+  // El panel encadena un llamado por lote; con el límite global un inventario
+  // grande se quedaría a mitad por 429.
+  @Throttle({ default: { limit: 600, ttl: 60_000 } })
   @ApiOperation({
-    summary: 'Vaciar el inventario del tenant (irreversible en su parte destructiva).',
+    summary: 'Vaciar un lote del inventario del tenant (irreversible en su parte destructiva).',
     description:
       'Los productos SIN historial de negocio se borran; los que tienen ventas, compras, notas o ' +
       'movimientos —o pertenecen a un árbol que los tiene— se archivan para no romper el histórico. ' +
-      'En ambos casos el inventario del cliente queda en cero. Categorías y empaques no se tocan.',
+      'Categorías y empaques no se tocan. Procesa un lote por llamada: repetir con ' +
+      '`after_id = next_cursor` hasta que `next_cursor` sea null.',
   })
   @ApiResponse({ status: HttpStatus.OK, type: SuperadminClearInventoryResponseDto })
   @ApiResponse({ status: HttpStatus.NOT_FOUND, description: 'La company no existe' })
   async clearTenantInventory(
     @Param('companyId', ParseIntPipe) companyId: number,
     @Req() req: Request,
+    @Query() query: SuperadminClearInventoryQueryDto,
   ): Promise<SuperadminClearInventoryResponseDto> {
     const keyId = req.header('x-kdevs-key-id') ?? 'unknown';
     this.logger.warn({
       event: 'superadmin.tenant.inventory.clear',
       companyId,
       keyId,
+      after_id: query.after_id ?? 0,
       message: 'Vaciado de inventario solicitado (borra productos sin historial).',
     });
     return toSuperadminClearInventoryResponseDto(
-      await this.clearTenantInventoryAction.execute(companyId),
+      await this.clearTenantInventoryAction.execute(companyId, query),
     );
   }
 
@@ -554,8 +558,7 @@ export class SuperadminController {
 
   @Get('tenants/:companyId/customers')
   @ApiOperation({
-    summary:
-      'Resumen de los clientes del tenant (cuántos tiene y qué pasaría al vaciar la lista).',
+    summary: 'Resumen de los clientes del tenant (cuántos tiene y qué pasaría al vaciar la lista).',
     description:
       'Solo lectura. Devuelve clientes activos, archivados y el reparto entre los que se ' +
       'BORRARÍAN (sin historial) y los que se ARCHIVARÍAN (tienen ventas, créditos, notas o ' +

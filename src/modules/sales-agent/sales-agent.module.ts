@@ -24,6 +24,10 @@ import { SalesAgentOrderEntity } from './entities/sales-agent-order.entity';
 import { SalesAgentFollowUpEntity } from './entities/sales-agent-follow-up.entity';
 import { FollowUpController } from './follow-up.controller';
 import { FollowUpService } from './follow-up.service';
+import { SalesAgentPendingChatEntity } from './entities/sales-agent-pending-chat.entity';
+import { PendingChatsController } from './pending-chats.controller';
+import { PendingChatsScheduler } from './pending-chats.scheduler';
+import { PendingChatsService } from './pending-chats.service';
 import { AppAlert } from '@/modules/app-alerts/entities/app-alert.entity';
 import { SalesBotConversationEntity } from './entities/sales-bot-conversation.entity';
 import { SalesBotSettingsEntity } from './entities/sales-bot-settings.entity';
@@ -79,6 +83,7 @@ import { SalesAgentService } from './seller-agent.service';
       SalesAgentOrderEntity,
       SalesAgentFollowUpEntity,
       AppAlert,
+      SalesAgentPendingChatEntity,
     ]),
     RolesModule,
     RealtimeModule,
@@ -93,6 +98,7 @@ import { SalesAgentService } from './seller-agent.service';
     SalesAgentOrdersController,
     AgentChatsController,
     FollowUpController,
+    PendingChatsController,
     WhatsappWebhookController,
     WhatsappConnectionController,
     WhatsappConnectPageController,
@@ -119,6 +125,8 @@ import { SalesAgentService } from './seller-agent.service';
     { provide: ChatReplyCoalescer, useFactory: () => new ChatReplyCoalescer() },
     AgentChatsService,
     FollowUpService,
+    PendingChatsService,
+    PendingChatsScheduler,
     TelegramBotManager,
     WhatsappHandlerService,
     AdminLevelGuard,

@@ -201,6 +201,23 @@ export class AgentChatsService {
     private readonly outbound: WhatsappOutboundService,
   ) {}
 
+  /** Envía un texto a un chat por su canal (saludo automático del agente). */
+  async deliverText(
+    companyId: number,
+    conversation: {
+      channel: string;
+      chat_id: string;
+      telegram_business_connection_id: string | null;
+    },
+    text: string,
+  ): Promise<void> {
+    const sender = this.senders[conversation.channel];
+    if (!sender) {
+      throw new ConflictException({ code: 'AGENT_CHAT_CHANNEL_UNAVAILABLE' });
+    }
+    await sender(conversation as ConversationRow, companyId, text);
+  }
+
   async list(companyId: number, input: ListAgentChatsInput): Promise<AgentChatsList> {
     const limit = clampLimit(input.limit, AGENT_CHATS_DEFAULT_LIMIT, AGENT_CHATS_MAX_LIMIT);
     const params: unknown[] = [String(companyId)];

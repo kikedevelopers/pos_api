@@ -103,7 +103,6 @@ export const MAX_SALES_BOT_PICKUP_ADDRESS_LEN = 250;
 export const DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT = 3;
 export const MAX_SALES_BOT_OFF_TOPIC_LIMIT = 10;
 
-
 /** Largo máximo de las indicaciones de pago (cuentas, datáfono, etc.). */
 export const MAX_SALES_BOT_PAYMENT_INSTRUCTIONS_LEN = 300;
 
@@ -186,6 +185,10 @@ export class SalesBotSettingsEntity {
   /** Mensajes fuera de tema antes de despedirse y callar (0 = filtro apagado). */
   @Column({ type: 'integer', default: DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT })
   off_topic_limit!: number;
+
+  /** Saludar, al abrir, a quien quiso pedir fuera de horario. */
+  @Column({ type: 'boolean', default: false })
+  after_hours_follow_up_enabled!: boolean;
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;

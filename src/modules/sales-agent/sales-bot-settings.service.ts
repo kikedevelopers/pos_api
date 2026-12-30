@@ -46,6 +46,8 @@ export interface SalesBotSettings {
   pickup_address: string;
   /** Mensajes fuera de tema antes de despedirse y callar (0 = filtro apagado). */
   off_topic_limit: number;
+  /** Saludar, una hora después de abrir, a quien quiso pedir fuera de horario. */
+  after_hours_follow_up_enabled: boolean;
 }
 
 /**
@@ -66,6 +68,7 @@ export const DEFAULT_SALES_BOT_SETTINGS: SalesBotSettings = {
   delivery_modes: [...DEFAULT_SALES_BOT_DELIVERY_MODES],
   pickup_address: '',
   off_topic_limit: DEFAULT_SALES_BOT_OFF_TOPIC_LIMIT,
+  after_hours_follow_up_enabled: false,
 };
 
 export const MAX_SALES_BOT_NAME_LEN = 60;
@@ -220,6 +223,9 @@ export class SalesBotSettingsService {
     if (offTopicLimit !== undefined) {
       entity.off_topic_limit = offTopicLimit;
     }
+    if (input.after_hours_follow_up_enabled !== undefined) {
+      entity.after_hours_follow_up_enabled = input.after_hours_follow_up_enabled === true;
+    }
     const saved = await this.repo.save(entity);
     return toSettings(saved);
   }
@@ -250,6 +256,7 @@ const toSettings = (entity: SalesBotSettingsEntity | null): SalesBotSettings => 
       deliveryModes.length > 0 ? deliveryModes : [...DEFAULT_SALES_BOT_DELIVERY_MODES],
     pickup_address: entity?.pickup_address?.trim() ?? '',
     off_topic_limit: readOffTopicLimit(entity?.off_topic_limit),
+    after_hours_follow_up_enabled: entity?.after_hours_follow_up_enabled === true,
   };
 };
 

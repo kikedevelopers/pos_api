@@ -29,6 +29,7 @@ import { burstGraceMs } from '../../internal/burst-timing';
 import type { SalesBotConfigEntity } from '../../entities/sales-bot-config.entity';
 import type { ProductPhoto } from '../../internal/types';
 import { deliverReply, photoLogText } from '../../internal/reply-delivery';
+import { PendingChatsService } from '../../pending-chats.service';
 import { ProductPhotoReader } from '../../product-photo-reader.service';
 
 const CHANNEL = 'whatsapp';
@@ -89,6 +90,7 @@ export class WhatsappHandlerService {
     private readonly followUps: FollowUpService,
     private readonly windows: WhatsappWindowService,
     private readonly outbound: WhatsappOutboundService,
+    private readonly pending: PendingChatsService,
   ) {
     this.client = new WhatsappClient(this.config.graphApiVersion);
   }
@@ -396,11 +398,15 @@ export class WhatsappHandlerService {
       context.commit();
 
       await this.sessions.append(sessionKey, { role: 'assistant', content: result.reply });
+      let undelivered = false;
       const delivered = await deliverReply(
         result.reply,
         result.images,
         {
-          sendText: (text) => this.client.sendText({ ...send, text }),
+          sendText: async (text) => {
+            const sent = await this.client.sendText({ ...send, text });
+            undelivered ||= sent === false;
+          },
           sendImage: async (photo, caption) => {
             const file = await this.photos.read(photo.path);
             if (!file) {
@@ -426,6 +432,9 @@ export class WhatsappHandlerService {
         await this.log(companyId, message, 'agent', photoLogText(photo), photo);
       }
       await this.log(companyId, message, 'agent', result.reply);
+      if (undelivered) {
+        await this.pending.flagError(sessionKey, 'send_failed');
+      }
 
       // Avisa al dueño de cada pedido cerrado (dedupe por sesión).
       const ownerChatId = tenant.owner_chat_id?.trim();
@@ -465,6 +474,11 @@ export class WhatsappHandlerService {
         }
       }
       return 'done';
+    } catch (error) {
+      if (!context.signal.aborted) {
+        await this.pending.flagError(sessionKey, 'exception');
+      }
+      throw error;
     } finally {
       if (!stillTyping) {
         this.chatLog.typing(companyId, conversationDbId, false);

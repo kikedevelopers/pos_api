@@ -23,6 +23,9 @@ import { SELLER_TOOLS } from './internal/seller-tools';
 import {
   buildHoursState,
   CLOSED_OFF_TOPIC_LIMIT,
+  FOLLOW_UP_PROMPT_BLOCK,
+  ORDER_INTEREST_MESSAGE,
+  ORDER_INTEREST_TOOL,
   ORDER_TOOLS,
 } from './internal/business-hours-prompt';
 import type { BusinessHours } from '@/modules/companies/entities/business-hours.type';
@@ -44,6 +47,8 @@ import { SellerCartService } from './seller-cart.service';
 import { SalesAgentAccessService } from '@/modules/sales-agent-access/sales-agent-access.service';
 import { addUsage, EMPTY_USAGE } from '@/modules/ai/internal/ai-usage';
 import { describeCartForPrompt } from './internal/cart';
+import { followUpSendAt } from './internal/pending-chats';
+import { PendingChatsService } from './pending-chats.service';
 import { ReplyStopwatch } from './internal/reply-timing';
 
 /** Opciones por mensaje que el canal le pasa al vendedor. */
@@ -162,6 +167,7 @@ export class SalesAgentService {
     private readonly access: SalesAgentAccessService,
     private readonly guard: ConversationGuardService,
     private readonly grounding: ReplyGroundingService,
+    private readonly pending: PendingChatsService,
   ) {}
 
   private get config(): SalesBotConfig {
@@ -229,6 +235,7 @@ export class SalesAgentService {
       if (context.conversation && !turn.offTopic) {
         await this.guard.resetStrikes(context.conversation);
       }
+      await this.trackPending(context, result);
       return result;
     } catch (error) {
       if (error instanceof SellerAbortedError || options.signal?.aborted) {
@@ -238,7 +245,28 @@ export class SalesAgentService {
         { err: error, companyId: context.companyId, channel: context.channel },
         'Fallo atendiendo mensaje del vendedor',
       );
+      if (context.conversation) {
+        await this.pending.flagError(context.conversation, 'exception');
+      }
       return { reply: FALLBACK_REPLY, orders: [] };
+    }
+  }
+
+  /** Deja al día Agente → Pendientes según cómo salió la respuesta. */
+  private async trackPending(context: SellerToolContext, result: SellerReply): Promise<void> {
+    const key = context.conversation;
+    if (!key || result.aborted || result.silent) {
+      return;
+    }
+
+    const sendAt = followUpSendAt(await this.businessHours(context.companyId));
+    if (result.failure) {
+      await this.pending.flagError(key, result.failure);
+    } else if (result.reply) {
+      await this.pending.markAnswered(key, { businessOpen: sendAt === null });
+    }
+    if (result.order_interest && sendAt) {
+      await this.pending.scheduleFollowUp(key, sendAt);
     }
   }
 
@@ -389,6 +417,15 @@ export class SalesAgentService {
     const cart = context.conversation ? await this.cart.get(context.conversation) : null;
     const model = this.gemini.resolveModel(config.model);
     const hours = buildHoursState(await this.businessHours(context.companyId));
+    // Cerrado y con el seguimiento encendido: se anota a quien quiera pedir.
+    const followUp =
+      hours.closed &&
+      settings.after_hours_follow_up_enabled === true &&
+      Boolean(context.conversation);
+    // Un pedido a medias cuando cerramos ya es intención de compra.
+    let orderInterest = followUp && (cart?.items.length ?? 0) > 0;
+    const interest = (): Pick<SellerReply, 'order_interest'> =>
+      orderInterest ? { order_interest: true } : {};
 
     const systemPrompt = buildSellerSystemPrompt({
       businessName: business.name,
@@ -419,7 +456,7 @@ export class SalesAgentService {
         context.conversation && !hours.closed
           ? describeCartForPrompt(cart, deliveryOptions)
           : undefined,
-      hoursBlock: hours.block,
+      hoursBlock: followUp ? `${hours.block}${FOLLOW_UP_PROMPT_BLOCK}` : hours.block,
     });
     // Las herramientas también obedecen la política de stock (ocultan el stock
     // al modelo cuando el negocio pide ofrecer siempre).
@@ -450,7 +487,11 @@ export class SalesAgentService {
       systemPrompt,
       temperature: config.temperature,
       maxOutputTokens: config.maxOutputTokens,
-      tools: SELLER_TOOLS.filter((tool) => !(hours.closed && ORDER_TOOLS.has(tool.name))),
+      tools: SELLER_TOOLS.filter((tool) =>
+        tool.name === ORDER_INTEREST_TOOL
+          ? followUp
+          : !(hours.closed && ORDER_TOOLS.has(tool.name)),
+      ),
     });
 
     // Vendedor = razonamiento BAJO para responder más rápido sin perder criterio.
@@ -520,7 +561,13 @@ export class SalesAgentService {
           watch.timedOut = result.error === SELLER_TIMEOUT_ERROR;
           const partial = joinTexts(roundTexts);
           return withImages(
-            { reply: partial ? await verified(partial) : FALLBACK_REPLY, orders, notices },
+            {
+              reply: partial ? await verified(partial) : FALLBACK_REPLY,
+              orders,
+              notices,
+              ...(partial ? {} : { failure: 'model_error' as const }),
+              ...interest(),
+            },
             images,
           );
         }
@@ -533,15 +580,23 @@ export class SalesAgentService {
         if (result.functionCalls.length === 0) {
           const reply = joinTexts(roundTexts);
           if (!reply) {
+            // El modelo no dijo nada: sin pedido ni aviso, es un fallo.
+            const unanswered = orders.length === 0 && notices.length === 0 && !turn.offTopic;
             return withImages(
-              { reply: '¿Te puedo ayudar con algo más? 😊', orders, notices },
+              {
+                reply: '¿Te puedo ayudar con algo más? 😊',
+                orders,
+                notices,
+                ...(unanswered ? { failure: 'empty_reply' as const } : {}),
+                ...interest(),
+              },
               images,
             );
           }
           const unsupported = await unsupportedIn(reply);
           throwIfAborted(signal);
           if (unsupported?.length === 0) {
-            return withImages({ reply, orders, notices }, images);
+            return withImages({ reply, orders, notices, ...interest() }, images);
           }
           this.logger.warn(
             { companyId: context.companyId, unsupported, corrected },
@@ -549,7 +604,7 @@ export class SalesAgentService {
           );
           // Una sola oportunidad de rehacerla (con las herramientas a mano).
           if (corrected || isLastRound) {
-            return { reply: UNVERIFIED_REPLY, orders, notices };
+            return { reply: UNVERIFIED_REPLY, orders, notices, ...interest() };
           }
           corrected = true;
           roundTexts.length = 0;
@@ -575,6 +630,18 @@ export class SalesAgentService {
             options.onCommit?.();
           } else {
             throwIfAborted(signal);
+          }
+          if (followUp && (call.name === ORDER_INTEREST_TOOL || ORDER_TOOLS.has(call.name))) {
+            orderInterest = true;
+          }
+          if (call.name === ORDER_INTEREST_TOOL) {
+            responseParts.push({
+              functionResponse: {
+                name: call.name,
+                response: { message: ORDER_INTEREST_MESSAGE },
+              },
+            });
+            continue;
           }
           const execution = await watch.tool(call.name, () =>
             this.toolRunner.execute(call, toolContext),
@@ -607,6 +674,8 @@ export class SalesAgentService {
           reply: reply ? await verified(reply) : ROUNDS_EXHAUSTED_REPLY,
           orders,
           notices,
+          ...(reply ? {} : { failure: 'empty_reply' as const }),
+          ...interest(),
         },
         images,
       );
